@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/apimgr/ipgaze/src/sourcehealth"
 )
 
 func TestUpdateContextStopsBeforeDownloadAfterCancellation(t *testing.T) {
@@ -247,9 +250,138 @@ func TestManagerUpdateFromServer(t *testing.T) {
 	if !lk.IsTor(net.ParseIP("2.3.4.5")) {
 		t.Error("IsTor(2.3.4.5) should be true after Update")
 	}
-	// Verify .last_updated was written.
-	if _, err := os.Stat(filepath.Join(dir, ".last_updated")); err != nil {
-		t.Error("Update did not write .last_updated")
+	// Verify each source has an independent freshness marker.
+	if _, err := os.Stat(filepath.Join(dir, "tor.last_updated")); err != nil {
+		t.Error("Update did not write the source freshness marker")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".last_updated")); !os.IsNotExist(err) {
+		t.Error("Update wrote a shared freshness marker")
+	}
+}
+
+func TestHealthStatusUsesPerSourceFreshness(t *testing.T) {
+	manager := NewManager(t.TempDir(), []Source{{Name: "test_health", File: "test.txt", Kind: "vpn"}})
+	markerID := "threat_test_health"
+	t.Cleanup(func() { sourcehealth.Clear(markerID) })
+	writeFile(t, manager.dataDir, "test.txt", "198.51.100.1\n")
+
+	if got := manager.HealthStatus("test_health"); got != "degraded" {
+		t.Fatalf("HealthStatus without marker = %q, want degraded", got)
+	}
+	if err := writeSourceFreshness(manager.dataDir, "test_health", time.Now().UTC().Add(-71*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.HealthStatus("test_health"); got != "ok" {
+		t.Fatalf("HealthStatus with fresh marker = %q, want ok", got)
+	}
+	if err := writeSourceFreshness(manager.dataDir, "test_health", time.Now().UTC().Add(-73*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.HealthStatus("test_health"); got != "degraded" {
+		t.Fatalf("HealthStatus with stale marker = %q, want degraded", got)
+	}
+	if got := manager.HealthStatus("unknown"); got != "error" {
+		t.Fatalf("HealthStatus for unknown source = %q, want error", got)
+	}
+}
+
+func TestFailedUpdateKeepsThreatDataAndFreshnessMarker(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "test.txt", "198.51.100.2\n")
+	markerTime := time.Now().UTC().Add(-time.Hour)
+	if err := writeSourceFreshness(dir, "test_failure", markerTime); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(dir, []Source{{Name: "test_failure", URL: srv.URL, File: "test.txt", Kind: "vpn"}})
+	if err := manager.Update(&Lookup{}); err == nil {
+		t.Fatal("Update succeeded after HTTP 500")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "test.txt"))
+	if err != nil || string(data) != "198.51.100.2\n" {
+		t.Fatalf("failed update replaced old data: data=%q err=%v", data, err)
+	}
+	updated, err := readSourceFreshness(dir, "test_failure")
+	if err != nil || !updated.Equal(markerTime.Truncate(time.Second)) {
+		t.Fatalf("failed update marker = %s, %v; want unchanged %s", updated, err, markerTime.Truncate(time.Second))
+	}
+	if got := manager.HealthStatus("test_failure"); got != "degraded" {
+		t.Fatalf("HealthStatus after transient failure = %q, want degraded", got)
+	}
+}
+
+func TestPermanentSourceFailuresAreErrorsAndKeepLastGoodData(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+	}{
+		{name: "not_found", status: http.StatusNotFound},
+		{name: "gone", status: http.StatusGone},
+		{name: "unauthorized", status: http.StatusUnauthorized},
+		{name: "forbidden", status: http.StatusForbidden},
+		{name: "method_not_allowed", status: http.StatusMethodNotAllowed},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			id := "test_permanent_" + test.name
+			t.Cleanup(func() { sourcehealth.Clear("threat_" + id) })
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(test.status)
+			}))
+			defer server.Close()
+
+			dir := t.TempDir()
+			writeFile(t, dir, "test.txt", "198.51.100.8\n")
+			markerTime := time.Now().UTC().Add(-time.Hour)
+			if err := writeSourceFreshness(dir, id, markerTime); err != nil {
+				t.Fatal(err)
+			}
+			manager := NewManager(dir, []Source{{Name: id, URL: server.URL, File: "test.txt", Kind: "vpn"}})
+			if err := manager.Update(&Lookup{}); err == nil {
+				t.Fatal("Update succeeded after permanent source failure")
+			}
+			if got := manager.HealthStatus(id); got != "error" {
+				t.Fatalf("HealthStatus = %q, want error", got)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "test.txt"))
+			if err != nil || string(data) != "198.51.100.8\n" {
+				t.Fatalf("permanent failure replaced last good data: data=%q err=%v", data, err)
+			}
+			updated, err := readSourceFreshness(dir, id)
+			if err != nil || !updated.Equal(markerTime.Truncate(time.Second)) {
+				t.Fatalf("permanent failure changed freshness marker: updated=%s err=%v", updated, err)
+			}
+		})
+	}
+}
+
+func TestEmptyThreatListDoesNotReplaceGoodCopy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("# no entries\nnot-an-ip\n"))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "test.txt", "198.51.100.4\n")
+	markerTime := time.Now().UTC().Add(-time.Hour)
+	if err := writeSourceFreshness(dir, "test_empty", markerTime); err != nil {
+		t.Fatal(err)
+	}
+	err := downloadContext(context.Background(), srv.Client(), "test_empty", srv.URL, filepath.Join(dir, "test.txt"), "vpn")
+	if err == nil {
+		t.Fatal("download accepted a threat list without valid entries")
+	}
+	data, readErr := os.ReadFile(filepath.Join(dir, "test.txt"))
+	if readErr != nil || string(data) != "198.51.100.4\n" {
+		t.Fatalf("empty update replaced good data: data=%q err=%v", data, readErr)
+	}
+	updated, readErr := readSourceFreshness(dir, "test_empty")
+	if readErr != nil || !updated.Equal(markerTime.Truncate(time.Second)) {
+		t.Fatalf("empty update changed freshness marker: updated=%s err=%v", updated, readErr)
 	}
 }
 

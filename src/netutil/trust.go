@@ -40,7 +40,7 @@ func NewTrustResolver(cfg config.TrustedProxiesConfig, listenAddr string) *Trust
 	tr := &TrustResolver{
 		additional:     cfg.Trusted,
 		clientIPHeader: cfg.IPHeader,
-		urlResolver:    NewURLResolver(config.Get()),
+		urlResolver:    NewURLResolver(config.GetCurrentServerConfig()),
 	}
 	if tr.clientIPHeader == "" {
 		tr.clientIPHeader = "auto"

@@ -13,7 +13,6 @@ import (
 func TestCompatibilityProfilesAndServiceHosts(t *testing.T) {
 	t.Setenv("DOMAIN", "example.com")
 	cfg := config.DefaultConfig()
-	cfg.Server.FQDN = "reference-only.example.test"
 	srv := testServer()
 	srv.SetConfig(cfg)
 	handler := srv.Handler()
@@ -64,10 +63,9 @@ func TestCompatibilityProfilesAndServiceHosts(t *testing.T) {
 	}
 }
 
-func TestCompatibilitySubdomainsIgnoreReferenceFQDN(t *testing.T) {
+func TestCompatibilitySubdomainsRequireConfiguredOrResolvedHost(t *testing.T) {
 	t.Setenv("DOMAIN", "")
 	cfg := config.DefaultConfig()
-	cfg.Server.FQDN = "example.test"
 	srv := testServer()
 	srv.SetConfig(cfg)
 	response := httptest.NewRecorder()
@@ -75,7 +73,7 @@ func TestCompatibilitySubdomainsIgnoreReferenceFQDN(t *testing.T) {
 	request.Host = "me.example.test"
 	srv.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusNotFound {
-		t.Fatalf("compatibility status = %d, want %d when only server.fqdn matches", response.Code, http.StatusNotFound)
+		t.Fatalf("compatibility status = %d, want %d when the request host is not configured", response.Code, http.StatusNotFound)
 	}
 }
 

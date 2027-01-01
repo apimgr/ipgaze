@@ -124,15 +124,24 @@ func TestGeoIPMiddlewareAuditsCountryBlock(t *testing.T) {
 		t.Fatalf("read audit.log: %v", err)
 	}
 	for _, want := range []string{
-		`"event":"security.country_blocked"`,
+		`"event_code":"security.country_blocked"`,
 		`"source":"api"`,
-		`"ip":"8.8.8.8"`,
 		`"user_agent":"geoip-test-agent"`,
 		`"country_code":"EB"`,
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("audit log missing %q: %s", want, data)
 		}
+	}
+	if strings.Contains(string(data), `"src_endpoint"`) || strings.Contains(string(data), `"ip":"8.8.8.8"`) {
+		t.Errorf("country-block audit event persisted a client address outside PCI DSS: %s", data)
+	}
+	securityData, err := os.ReadFile(filepath.Join(logDir, "security.log"))
+	if err != nil {
+		t.Fatalf("read security.log: %v", err)
+	}
+	if !strings.Contains(string(securityData), "8.8.8.8") || !strings.Contains(string(securityData), "country_blocked") {
+		t.Errorf("security log missing the country-block event and client address: %s", securityData)
 	}
 }
 

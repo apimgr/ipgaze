@@ -200,13 +200,14 @@ func TestCacheHitRefreshesLRUFileTime(t *testing.T) {
 	client.ConfigureCache(true, dir, time.Minute, 1<<20)
 	requestURL := client.baseURL + "/json"
 	entry := cachedResponse{ExpiresAt: time.Now().Add(time.Hour), Body: []byte("{}")}
-	client.storeResponse(requestURL, "application/json", entry)
+	cache, generation := client.cacheState()
+	client.storeResponse(cache, generation, requestURL, "application/json", "token", entry)
 	path := filepath.Join(dir, cacheKey(http.MethodGet, requestURL, "application/json", "en", "token")+".json")
 	old := time.Now().Add(-time.Hour)
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := client.cachedResponse(requestURL, "application/json"); !ok {
+	if _, ok := client.cachedResponse(cache, requestURL, "application/json", "token"); !ok {
 		t.Fatal("cachedResponse() did not find the fresh entry")
 	}
 	info, err := os.Stat(path)
@@ -215,6 +216,110 @@ func TestCacheHitRefreshesLRUFileTime(t *testing.T) {
 	}
 	if !info.ModTime().After(old) {
 		t.Fatalf("cache hit did not update LRU time: %s", info.ModTime())
+	}
+}
+
+func TestSuccessfulMutationInvalidatesCurrentServerAndToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/autodiscover" {
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"api":{"current_version":"v1"}}}`))
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/server/preferences/tokens" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer current" {
+			t.Errorf("mutation Authorization = %q, want current token", got)
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	current := NewAPIClient(server.URL, "current", "test/1", "en")
+	otherToken := NewAPIClient(server.URL, "other", "test/1", "en")
+	otherServer := NewAPIClient("https://other.example", "current", "test/1", "en")
+	for _, client := range []*APIClient{current, otherToken, otherServer} {
+		client.ConfigureCache(true, dir, time.Minute, 1<<20)
+	}
+	for _, item := range []struct {
+		client *APIClient
+		path   string
+		token  string
+	}{
+		{client: current, path: "/current", token: "current"},
+		{client: otherToken, path: "/other-token", token: "other"},
+		{client: otherServer, path: "/other-server", token: "current"},
+	} {
+		cache, generation := item.client.cacheState()
+		item.client.storeResponse(cache, generation, item.client.baseURL+item.path, "application/json", item.token, cachedResponse{
+			ExpiresAt: time.Now().Add(time.Hour),
+			Body:      []byte(item.path),
+		})
+	}
+
+	if err := current.doTokenJSONRequest(context.Background(), http.MethodPost, "server/preferences/tokens", nil, nil); err != nil {
+		t.Fatalf("successful mutation: %v", err)
+	}
+	cache, _ := current.cacheState()
+	if _, ok := current.cachedResponse(cache, server.URL+"/current", "application/json", "current"); ok {
+		t.Fatal("current server/token entry remained after successful mutation")
+	}
+	otherTokenCache, _ := otherToken.cacheState()
+	if _, ok := otherToken.cachedResponse(otherTokenCache, server.URL+"/other-token", "application/json", "other"); !ok {
+		t.Fatal("different-token cache entry was removed")
+	}
+	otherServerCache, _ := otherServer.cacheState()
+	if _, ok := otherServer.cachedResponse(otherServerCache, otherServer.baseURL+"/other-server", "application/json", "current"); !ok {
+		t.Fatal("different-server cache entry was removed")
+	}
+}
+
+func TestAPIRequestUsesOneTokenSnapshotForAuthAndCache(t *testing.T) {
+	firstRequest := make(chan string, 1)
+	releaseFirst := make(chan struct{})
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if requests.Add(1) == 1 {
+			firstRequest <- token
+			<-releaseFirst
+		}
+		_, _ = w.Write([]byte(token))
+	}))
+	defer server.Close()
+
+	client := NewAPIClient(server.URL, "first", "test/1", "en")
+	client.ConfigureCache(true, t.TempDir(), time.Minute, 1<<20)
+	result := make(chan []byte, 1)
+	errResult := make(chan error, 1)
+	go func() {
+		body, err := client.doAPIRequest(context.Background(), "/value", "text/plain")
+		result <- body
+		errResult <- err
+	}()
+	if got := <-firstRequest; got != "first" {
+		t.Fatalf("first Authorization token = %q, want first", got)
+	}
+	client.SetBearerToken("second")
+	close(releaseFirst)
+	if err := <-errResult; err != nil {
+		t.Fatalf("first request: %v", err)
+	}
+	if got := string(<-result); got != "first" {
+		t.Fatalf("first response body = %q, want first", got)
+	}
+	body, err := client.doAPIRequest(context.Background(), "/value", "text/plain")
+	if err != nil {
+		t.Fatalf("second request: %v", err)
+	}
+	if got := string(body); got != "second" {
+		t.Fatalf("second response body = %q, want second token's response", got)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("request count = %d, want a network request for each token", got)
 	}
 }
 

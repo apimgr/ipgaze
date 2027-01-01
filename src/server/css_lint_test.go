@@ -75,6 +75,73 @@ func TestFormActionRowUsesViewportBreakpoint(t *testing.T) {
 	}
 }
 
+func TestCompactControlsKeepAccessibleTouchTargets(t *testing.T) {
+	content, err := staticFS.ReadFile("static/css/components.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cssText := string(content)
+	for _, rule := range []string{
+		".btn-sm {\n  --control-height: var(--size-md);\n  min-width: var(--tap-target);\n  min-height: var(--tap-target);\n}",
+		".input-sm { --control-height: var(--size-md); min-height: var(--tap-target); }",
+	} {
+		if !strings.Contains(cssText, rule) {
+			t.Errorf("compact control is missing its 44px touch-target minimum: %q", rule)
+		}
+	}
+	tokens, err := staticFS.ReadFile("static/css/common.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(tokens), "--tap-target: 2.75rem") {
+		t.Fatal("shared touch-target token must remain at 44px")
+	}
+}
+
+func TestLabelCellsKeepMinimumWidthAndBreakOnlyAtSpaces(t *testing.T) {
+	content, err := staticFS.ReadFile("static/css/components.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cssText := string(content)
+	selectors := []string{
+		".form-group-label", ".toggle-label", ".info-list dt", ".data-table th", ".stat-label", ".tile-label",
+	}
+	for _, selector := range selectors {
+		rule := regexp.MustCompile(regexp.QuoteMeta(selector) + `\s*\{([^}]*)\}`).FindStringSubmatch(cssText)
+		if len(rule) != 2 {
+			t.Errorf("components.css is missing the label rule for %s", selector)
+			continue
+		}
+		for _, declaration := range []string{
+			"min-width: min(8rem, 100%)", "max-width: 100%", "overflow-wrap: normal", "word-break: normal",
+		} {
+			if !strings.Contains(rule[1], declaration) {
+				t.Errorf("%s is missing label contract %q", selector, declaration)
+			}
+		}
+	}
+}
+
+func TestBannerDockReservesContentSpaceAtViewportSizes(t *testing.T) {
+	common, err := staticFS.ReadFile("static/css/common.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	components, err := staticFS.ReadFile("static/css/components.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{"--size-dock-reserve: 12rem", "@media (min-width: 768px)", "--size-dock-reserve: 6rem"} {
+		if !strings.Contains(string(common), required) {
+			t.Errorf("common.css is missing dock reservation token %q", required)
+		}
+	}
+	if !strings.Contains(string(components), "body:has(.banner-dock.has-banner-dock)") || !strings.Contains(string(components), "padding-block-end: var(--size-dock-reserve)") {
+		t.Error("components.css does not reserve space below pages while the banner dock is occupied")
+	}
+}
+
 func readCSSClassCatalog(t *testing.T) map[string]struct{} {
 	t.Helper()
 	ai, err := os.ReadFile("../../AI.md")

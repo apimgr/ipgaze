@@ -78,9 +78,9 @@ type SpecialHandler struct {
 	// APIV1OperationIDs contains the versioned API operations registered by
 	// the active runtime router. llms.txt uses it to omit disabled endpoints.
 	APIV1OperationIDs map[string]struct{}
-	// APIV1Routes is the handler-bearing registry snapshot mounted by the
+	// APIV1RouteDefinitions is the handler-bearing registry snapshot mounted by the
 	// active router and shared with OpenAPI and MCP discovery.
-	APIV1Routes []swagger.Route
+	APIV1RouteDefinitions []swagger.Route
 }
 
 // NewSpecialHandler creates a new SpecialHandler.
@@ -323,7 +323,7 @@ func (h *SpecialHandler) ManifestHandler(w http.ResponseWriter, r *http.Request)
 		name = h.BrandingTitle
 	}
 	description = h.BrandingDescription.ForLanguageWithFallback(i18n.DetectLocale(r), h.DefaultLanguage)
-	if cfg := config.Get(); cfg != nil {
+	if cfg := config.GetCurrentServerConfig(); cfg != nil {
 		if h.BrandingTitle == "" && cfg.Server.Branding.Title != "" {
 			name = cfg.Server.Branding.Title
 		}
@@ -743,7 +743,7 @@ Versioned API base URL: ` + apiBaseURL + `
 Echoip-compatible routes use the site root.
 Authentication: None required for public endpoints
 `
-	cfg := config.Get()
+	cfg := config.GetCurrentServerConfig()
 	projectName := "IPGaze"
 	description := ""
 	if h.BrandingTitle != "" {
@@ -773,7 +773,7 @@ Authentication: None required for public endpoints
 		if cfg.Web.LLMs.IncludeEndpoints {
 			content += "\n## Endpoints\n"
 			routes := swagger.LLMRouteDefinitions()
-			for _, endpoint := range llmsAPIRoutes(routes, h.APIV1OperationIDs, h.APIVersion) {
+			for _, endpoint := range llmsAPIRouteDefinitions(routes, h.APIV1OperationIDs, h.APIVersion) {
 				content += "- " + endpoint + "\n"
 			}
 		}
@@ -818,7 +818,7 @@ Authentication: None required for public endpoints
 	_, _ = fmt.Fprint(w, content)
 }
 
-func llmsAPIRoutes(routes []swagger.RouteDefinition, active map[string]struct{}, apiVersion string) []string {
+func llmsAPIRouteDefinitions(routes []swagger.Route, active map[string]struct{}, apiVersion string) []string {
 	endpoints := make([]string, 0, len(routes))
 	if apiVersion == "" {
 		apiVersion = "v1"

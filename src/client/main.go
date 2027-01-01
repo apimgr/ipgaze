@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -370,7 +371,7 @@ func main() {
 	}
 
 	// API token resolution per AI.md PART 32:
-	// --token > --token-file > IPGAZE_TOKEN > auth.token > auth.token_file.
+	// --token > --token-file > IPGAZE_TOKEN > TOKEN > auth.token > auth.token_file.
 	token := resolveToken(tokenFlag, tokenFileFlag, cfg, lang)
 
 	// Persist --server/--token to cli.yml, but only if the flag was passed
@@ -386,6 +387,7 @@ func main() {
 	client.SetTimeout(resolveTimeout(cfg))
 	client.ConfigureCache(cfg.CacheEnabled(), paths.CacheDir(), cfg.CacheTTLDuration(), cfg.CacheMaxSizeBytes())
 	ctx := context.Background()
+	externalToken := tokenFlag != "" || tokenFileFlag != "" || os.Getenv("IPGAZE_TOKEN") != "" || os.Getenv("TOKEN") != "" || cfg.Auth.TokenFile != ""
 
 	// Handle --update (check or install) — runs before the version-gate check.
 	if updateCmd != "" {
@@ -401,7 +403,7 @@ func main() {
 	// Determine display mode per AI.md PART 32 auto-detection rules,
 	// honoring the cli.yml display.mode override when set.
 	if mode == "gui" {
-		if err := gui.LaunchGUI(client, binaryName, Version, serverURL, lang, "auto"); err != nil {
+		if err := gui.LaunchGUI(client, binaryName, Version, serverURL, lang, "auto", ownerTokenPersistenceCallback(client, cfg, configPath, lang, externalToken)); err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "gui.err_launch", "error", err.Error()))
 			os.Exit(exitGeneral)
 		}
@@ -413,11 +415,51 @@ func main() {
 
 	if mode == "tui" {
 		// Interactive terminal + no command → TUI mode.
-		runTUI(ctx, client, out, cfg, binaryName, Version, serverURL, lang)
+		runTUI(ctx, client, out, cfg, binaryName, Version, serverURL, lang, configPath, externalToken)
 		return
+	}
+	if len(args) > 0 && args[0] == "token" {
+		os.Exit(runTokenCLI(ctx, client, out, args[1:], lang, cfg, configPath, token, externalToken))
 	}
 
 	os.Exit(runCLI(ctx, client, out, args, outputFormat, field, lang))
+}
+
+func ownerTokenPersistenceCallback(client *api.APIClient, cfg *setup.CLIConfig, configPath, lang string, externalToken bool) func(string, string, string) error {
+	return func(action, previous, next string) error {
+		var err error
+		if !externalToken {
+			switch action {
+			case "issued":
+				var saved bool
+				saved, err = setup.PersistIssuedOwnerToken(cfg, configPath, next)
+				if saved {
+					fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "cli.token_saved", "path", configPath))
+				}
+			case "rotated":
+				if previous == "" && cfg != nil {
+					previous = cfg.Auth.Token
+				}
+				_, err = setup.PersistRotatedOwnerToken(cfg, configPath, previous, next)
+			case "revoked":
+				if previous == "" && cfg != nil {
+					previous = cfg.Auth.Token
+				}
+				_, err = setup.ClearRevokedOwnerToken(cfg, configPath, previous)
+			default:
+				return fmt.Errorf("unsupported owner token update %q", action)
+			}
+		}
+		switch action {
+		case "issued", "rotated":
+			client.SetBearerToken(next)
+		case "revoked":
+			client.SetBearerToken("")
+		default:
+			return fmt.Errorf("unsupported owner token update %q", action)
+		}
+		return err
+	}
 }
 
 // GetBinaryName returns the executable name used for user-facing CLI output.
@@ -538,6 +580,11 @@ func printUsage(w *os.File, binaryName, lang string) error {
 	for _, ex := range examples {
 		write("  %-34s # %s\n", ex[0], trf(lang, ex[1]))
 	}
+	write("\nToken commands:\n")
+	write("  %s token issue\n", binaryName)
+	write("  %s token list\n", binaryName)
+	write("  %s token primary reveal|rotate|revoke [LAST4]\n", binaryName)
+	write("  %s token linked create|reveal|rotate|update|revoke ...\n", binaryName)
 	write("\nExit Codes (0 success, 1 error, 2 usage):\n")
 	write("65  invalid input data             66  requested resource not found\n")
 	write("69  server unreachable\n")
@@ -784,6 +831,177 @@ func runCLI(ctx context.Context, client *api.APIClient, out *cliout.Output, args
 	return exitSuccess
 }
 
+type tokenIssueOutput struct {
+	OwnerToken string `json:"owner_token"`
+	Saved      bool   `json:"saved"`
+}
+
+type tokenSecretOutput struct {
+	Token string `json:"token"`
+}
+
+func runTokenCLI(ctx context.Context, client *api.APIClient, out *cliout.Output, args []string, lang string, cfg *setup.CLIConfig, configPath, effectiveToken string, externalToken bool) int {
+	tokenUsageMessage := trf(lang, "cli.token_usage", "binary", filepath.Base(os.Args[0]))
+	if len(args) == 0 {
+		out.PrintError("%s", tokenUsageMessage)
+		return exitUsage
+	}
+	var data any
+	var saveErr error
+	switch args[0] {
+	case "issue":
+		if len(args) != 1 {
+			out.PrintError("%s", tokenUsageMessage)
+			return exitUsage
+		}
+		issued, err := client.IssueOwnerToken(ctx)
+		if err != nil {
+			out.PrintError("%v", err)
+			return exitCodeForError(err)
+		}
+		saved := false
+		if effectiveToken == "" && !externalToken && (cfg == nil || cfg.Auth.Token == "") {
+			saved, saveErr = setup.PersistIssuedOwnerToken(cfg, configPath, issued)
+			if saved {
+				fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "cli.token_saved", "path", configPath))
+			}
+		}
+		data = tokenIssueOutput{OwnerToken: issued, Saved: saved}
+	case "list":
+		if len(args) != 1 {
+			out.PrintError("%s", tokenUsageMessage)
+			return exitUsage
+		}
+		response, err := client.ListOwnerTokens(ctx)
+		if err != nil {
+			out.PrintError("%v", err)
+			return exitCodeForError(err)
+		}
+		data = response
+	case "primary":
+		if len(args) < 2 {
+			out.PrintError("%s", tokenUsageMessage)
+			return exitUsage
+		}
+		switch args[1] {
+		case "reveal", "rotate":
+			if len(args) != 2 {
+				out.PrintError("usage: token primary %s", args[1])
+				return exitUsage
+			}
+			secret, err := client.PrimaryTokenAction(ctx, args[1])
+			if err != nil {
+				out.PrintError("%v", err)
+				return exitCodeForError(err)
+			}
+			if args[1] == "rotate" && !externalToken && effectiveToken != "" {
+				_, saveErr = setup.PersistRotatedOwnerToken(cfg, configPath, effectiveToken, secret)
+			}
+			data = tokenSecretOutput{Token: secret}
+		case "revoke":
+			if len(args) != 3 {
+				out.PrintError("%s", tokenUsageMessage)
+				return exitUsage
+			}
+			response, err := client.RevokePrimaryToken(ctx, args[2])
+			if err != nil {
+				out.PrintError("%v", err)
+				return exitCodeForError(err)
+			}
+			if !externalToken {
+				_, saveErr = setup.ClearRevokedOwnerToken(cfg, configPath, effectiveToken)
+			}
+			data = response
+		default:
+			out.PrintError("%s", tokenUsageMessage)
+			return exitUsage
+		}
+	case "linked":
+		if len(args) < 2 {
+			out.PrintError("%s", tokenUsageMessage)
+			return exitUsage
+		}
+		switch args[1] {
+		case "create":
+			if len(args) < 3 || len(args) > 5 {
+				out.PrintError("%s", tokenUsageMessage)
+				return exitUsage
+			}
+			input := api.LinkedTokenCreateRequest{Name: args[2], Scope: "read-write", Expires: "never"}
+			if len(args) > 3 {
+				input.Scope = args[3]
+			}
+			if len(args) > 4 {
+				input.Expires = args[4]
+			}
+			response, err := client.CreateLinkedToken(ctx, input)
+			if err != nil {
+				out.PrintError("%v", err)
+				return exitCodeForError(err)
+			}
+			data = response
+		case "reveal", "rotate":
+			if len(args) != 3 {
+				out.PrintError("usage: token linked %s ID", args[1])
+				return exitUsage
+			}
+			var secret string
+			var err error
+			if args[1] == "reveal" {
+				secret, err = client.RevealLinkedToken(ctx, args[2])
+			} else {
+				secret, err = client.RotateLinkedToken(ctx, args[2])
+			}
+			if err != nil {
+				out.PrintError("%v", err)
+				return exitCodeForError(err)
+			}
+			data = tokenSecretOutput{Token: secret}
+		case "update":
+			if len(args) != 5 {
+				out.PrintError("%s", tokenUsageMessage)
+				return exitUsage
+			}
+			response, err := client.UpdateLinkedToken(ctx, args[2], api.LinkedTokenCreateRequest{Name: args[3], Expires: args[4]})
+			if err != nil {
+				out.PrintError("%v", err)
+				return exitCodeForError(err)
+			}
+			data = response
+		case "revoke":
+			if len(args) != 3 {
+				out.PrintError("%s", tokenUsageMessage)
+				return exitUsage
+			}
+			if err := client.RevokeLinkedToken(ctx, args[2]); err != nil {
+				out.PrintError("%v", err)
+				return exitCodeForError(err)
+			}
+			data = map[string]string{"id": args[2], "status": "revoked"}
+		default:
+			out.PrintError("%s", tokenUsageMessage)
+			return exitUsage
+		}
+	default:
+		out.PrintError("%s", tokenUsageMessage)
+		return exitUsage
+	}
+	encoded, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		out.PrintError("%v", err)
+		return exitGeneral
+	}
+	if err := out.WriteLong(append(encoded, '\n')); err != nil {
+		out.PrintError("%s", trf(lang, "client.err_stdout_write", "reason", err.Error()))
+		return exitIOErr
+	}
+	if saveErr != nil {
+		out.PrintError("%s", trf(lang, "cli.token_save_failed", "reason", saveErr.Error()))
+		return exitIOErr
+	}
+	return exitSuccess
+}
+
 // detectMode returns "gui", "tui", "cli", or "headless" based on environment and args (AI.md PART 32).
 // TUI auto-detection uses display.DetectDisplayEnv() per AI.md PART 32.
 // override is the cli.yml display.mode value ("auto"/"gui"/"tui"); explicit
@@ -882,7 +1100,7 @@ func readTokenFile(path string, lang string) string {
 }
 
 // resolveToken returns the API token following the PART 32 priority chain:
-// --token > --token-file > IPGAZE_TOKEN > auth.token > auth.token_file.
+// --token > --token-file > IPGAZE_TOKEN > TOKEN > auth.token > auth.token_file.
 func resolveToken(tokenFlag, tokenFileFlag string, cfg *setup.CLIConfig, language ...string) string {
 	lang := "en"
 	if len(language) > 0 {
@@ -895,6 +1113,9 @@ func resolveToken(tokenFlag, tokenFileFlag string, cfg *setup.CLIConfig, languag
 		return t
 	}
 	if t := os.Getenv("IPGAZE_TOKEN"); t != "" {
+		return t
+	}
+	if t := os.Getenv("TOKEN"); t != "" {
 		return t
 	}
 	if cfg == nil {
@@ -1022,7 +1243,7 @@ const completionFlags = "--help --version --config --server --token --token-file
 	"--format --field --lang --color --debug --shell --update"
 
 // completionCommands lists every positional client command.
-var completionCommands = []string{clientCommandPortCheck}
+var completionCommands = []string{clientCommandPortCheck, "token"}
 
 // printClientCompletions outputs the completion script for the requested shell
 // and returns the process exit code.

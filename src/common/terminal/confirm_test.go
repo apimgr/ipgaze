@@ -10,9 +10,9 @@ import (
 
 func TestPromptBooleanUsesTruthWordsAndRetriesInvalidInput(t *testing.T) {
 	tests := []struct {
-		name string
-		input string
-		want bool
+		name        string
+		input       string
+		want        bool
 		wantInvalid bool
 	}{
 		{name: "international affirmative", input: "maybe\noui\n", want: true, wantInvalid: true},

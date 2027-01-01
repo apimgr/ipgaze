@@ -184,10 +184,12 @@ func TestGetOverallStatus_DegradedDatabaseMirror(t *testing.T) {
 	}
 }
 
-func TestGetOverallStatus_UnhealthyCache(t *testing.T) {
+func TestGetOverallStatus_CacheFailureIsDegraded(t *testing.T) {
 	checks := model.ChecksInfo{Database: "ok", Cache: "error", Disk: "ok", Scheduler: "ok"}
-	if got := getOverallStatus(checks, false); got != "unhealthy" {
-		t.Errorf("getOverallStatus() = %q, want %q", got, "unhealthy")
+	for _, cacheFallback := range []bool{false, true} {
+		if got := getOverallStatus(checks, false, cacheFallback); got != "degraded" {
+			t.Errorf("getOverallStatus(cacheFallback=%t) = %q, want %q", cacheFallback, got, "degraded")
+		}
 	}
 }
 
@@ -894,12 +896,12 @@ func TestHealthzHandlerHTMLAutoRefreshUsesLocalizedTemplate(t *testing.T) {
 	response := httptest.NewRecorder()
 	h.HealthzHandler(response, request)
 	body := response.Body.String()
-	if !strings.Contains(body, `data-auto-refresh-template="{seconds}秒后自动刷新"`) || !strings.Contains(body, `>30秒后自动刷新</p>`) {
+	if !strings.Contains(body, `data-auto-refresh-template="{seconds}秒后自动刷新"`) || !strings.Contains(body, `<span id="countdown">30</span>`) || !strings.Contains(body, `data-pause-label="暂停刷新" data-resume-label="恢复刷新"`) {
 		t.Fatalf("health auto-refresh sentence does not follow the Chinese locale template: %s", body)
 	}
 	fallback := httptest.NewRecorder()
 	writeHealthHTMLFallback(fallback, request, h.buildHealthResponse(), http.StatusOK)
-	if !strings.Contains(fallback.Body.String(), `data-auto-refresh-template="{seconds}秒后自动刷新"`) || !strings.Contains(fallback.Body.String(), `>30秒后自动刷新</p>`) {
+	if !strings.Contains(fallback.Body.String(), `data-auto-refresh-template="{seconds}秒后自动刷新"`) || !strings.Contains(fallback.Body.String(), `<span id="countdown">30</span>`) || !strings.Contains(fallback.Body.String(), `data-pause-label="暂停刷新" data-resume-label="恢复刷新"`) {
 		t.Fatalf("fallback health auto-refresh sentence does not follow the Chinese locale template: %s", fallback.Body.String())
 	}
 }
@@ -1099,11 +1101,12 @@ func TestHealthzFrontendAndAPIJSONShareRefreshSnapshot(t *testing.T) {
 	}
 	firstStats := responses[0]["stats"].(map[string]any)
 	secondStats := responses[1]["stats"].(map[string]any)
-	if firstStats["active_connections"] == secondStats["active_connections"] {
-		t.Fatalf("active_connections = %v for both requests; want per-response samples", firstStats["active_connections"])
+	if samples != 1 {
+		t.Fatalf("stats snapshot sampled %d times, want once", samples)
 	}
-	delete(firstStats, "active_connections")
-	delete(secondStats, "active_connections")
+	if firstStats["active_connections"] != secondStats["active_connections"] {
+		t.Fatalf("active_connections changed within one snapshot window: first=%v second=%v", firstStats["active_connections"], secondStats["active_connections"])
+	}
 	first, err := json.Marshal(responses[0])
 	if err != nil {
 		t.Fatal(err)
@@ -1203,7 +1206,8 @@ func TestHealthzHandler_HTMLIncludesI2P(t *testing.T) {
 	body := w.Body.String()
 	for _, want := range []string{
 		`I2P: <span class="status status-ok">✅ Healthy</span>`,
-		"abc.b32.i2p",
+		`class="i2p-address">abc.b32.i2p</code>`,
+		`data-copy="abc.b32.i2p"`,
 		"sam",
 	} {
 		if !strings.Contains(body, want) {

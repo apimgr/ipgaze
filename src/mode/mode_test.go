@@ -142,6 +142,10 @@ func TestModeStateHonorsDebugPrecedence(t *testing.T) {
 	if got := GetAppModeString(); got != "debug" {
 		t.Fatalf("GetAppModeString() = %q, want debug", got)
 	}
+	SetDebugEnabled(true)
+	if got := GetAppModeString(); got != "debug [debugging]" {
+		t.Fatalf("GetAppModeString() with debug enabled = %q, want debug [debugging]", got)
+	}
 	if !IsAppModeDev() || IsAppModeProd() {
 		t.Fatal("debug mode should behave as development mode")
 	}

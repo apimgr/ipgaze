@@ -32,6 +32,31 @@ BUILD_EPOCH := $(shell date -u +%s)
 BUILD_DATE := $(shell date -u -d @$(BUILD_EPOCH) +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -r $(BUILD_EPOCH) +"%Y-%m-%dT%H:%M:%SZ")
 COMMIT_ID := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 
+# The reset policy and specification version are embedded into each server build.
+SPEC_VERSION := $(shell sed -n '1s/.*\([0-9]\{12\}\)$$/\1/p' AI.md)
+SPEC_APP_RESET := $(shell awk '/^## App reset$$/ { section=1; next } /^## / { section=0 } section && /^app_reset:/ { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }' SPEC.md)
+SPEC_APP_RESET_ENABLED := $(shell value=$$(printf '%s' '$(SPEC_APP_RESET)' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'); result=false; for truth in 1 y t yes true on ok okay ja agree approve permit include active confirm always enable enabled yep yup yeah aye si oui da hai affirmative accept allow grant sure totally; do if [ "$$value" = "$$truth" ]; then result=true; fi; done; printf '%s' "$$result")
+SPEC_RESET_CUTOFF_OVERRIDE := $(shell awk '/^## App reset$$/ { section=1; next } /^## / { section=0 } section && /^reset_cutoff:/ { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }' SPEC.md)
+SPEC_RESET_FLOOR := $(shell awk '/^## App reset$$/ { section=1; next } /^## / { section=0 } section && /^reset_floor:/ { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }' SPEC.md)
+AI_RESET_CUTOFF := $(shell sed -n '/^### No Migrations$$/,/^### Secrets File$$/{/reset cutoff/s/.*`\([0-9]\{12\}\)`.*/\1/p;}' AI.md | head -n1)
+SPEC_RESET_CUTOFF := $(shell base='$(AI_RESET_CUTOFF)'; override='$(SPEC_RESET_CUTOFF_OVERRIDE)'; if [ '$(SPEC_APP_RESET_ENABLED)' = true ] && [ -n "$$override" ] && [ "$$override" -gt "$$base" ] 2>/dev/null; then printf '%s' "$$override"; else printf '%s' "$$base"; fi)
+ifeq ($(SPEC_APP_RESET_ENABLED),true)
+ifneq ($(strip $(SPEC_RESET_CUTOFF_OVERRIDE)),)
+ifneq ($(shell printf '%s' '$(SPEC_RESET_CUTOFF_OVERRIDE)' | grep -Eq '^[0-9]{12}$$' && printf valid),valid)
+$(error SPEC.md reset_cutoff must be a 12 digit YYYYMMDDHHMM value when app_reset is enabled)
+endif
+endif
+endif
+ifneq ($(strip $(SPEC_RESET_FLOOR)),)
+ifneq ($(shell printf '%s' '$(SPEC_RESET_FLOOR)' | grep -Eq '^[0-9]{12}$$' && printf valid),valid)
+$(error SPEC.md reset_floor must be a 12 digit YYYYMMDDHHMM value)
+endif
+endif
+ifeq ($(shell printf '%s' '$(SPEC_RESET_CUTOFF)' | grep -Eq '^[0-9]{12}$$' && printf valid),valid)
+else
+$(error AI.md/SPEC.md reset cutoff must be a 12 digit YYYYMMDDHHMM value)
+endif
+
 # Official site URL (OPTIONAL - never guess or assume)
 # Sources in order of precedence: site.txt > OFFICIAL_SITE env var > empty
 OFFICIAL_SITE := $(shell [ -f site.txt ] && head -n 1 site.txt || echo "${OFFICIAL_SITE:-}")
@@ -39,10 +64,19 @@ OFFICIAL_SITE := $(shell [ -f site.txt ] && head -n 1 site.txt || echo "${OFFICI
 # Linker flags to embed build info. Release recipes add stripping explicitly.
 # -trimpath is a go build flag (not an ldflag) and is passed directly on each go build invocation below.
 LDFLAGS := \
-	-X 'main.Version=$(VERSION)' \
-	-X 'main.CommitID=$(COMMIT_ID)' \
-	-X 'main.BuildEpoch=$(BUILD_EPOCH)' \
-	-X 'main.OfficialSite=$(OFFICIAL_SITE)'
+	-X main.Version=$(VERSION) \
+	-X main.CommitID=$(COMMIT_ID) \
+	-X main.BuildEpoch=$(BUILD_EPOCH) \
+	-X main.OfficialSite=$(OFFICIAL_SITE) \
+	-X main.ipgaze_SPEC_VERSION=$(SPEC_VERSION) \
+	-X main.AppReset=$(SPEC_APP_RESET) \
+	-X main.AppResetCutoff=$(SPEC_RESET_CUTOFF) \
+	-X main.AppResetBaseCutoff=$(AI_RESET_CUTOFF) \
+	-X main.AppResetFloor=$(SPEC_RESET_FLOOR) \
+	-X github.com/apimgr/ipgaze/src.ipgaze_SPEC_VERSION=$(SPEC_VERSION) \
+	-X github.com/apimgr/ipgaze/src.AppReset=$(SPEC_APP_RESET_ENABLED) \
+	-X github.com/apimgr/ipgaze/src.AppResetCutoff=$(SPEC_RESET_CUTOFF) \
+	-X github.com/apimgr/ipgaze/src.AppResetFloor=$(SPEC_RESET_FLOOR)
 
 # Stable project-scoped outputs and caches required by AI.md.
 TMP_ROOT ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
@@ -93,7 +127,7 @@ GO_TEST_TIMEOUT ?= 30m
 # CGO_ENABLED=0 and GOFLAGS=-buildvcs=false are casjaysdev/go:latest defaults; set explicitly for clarity
 
 .DEFAULT_GOAL := help
-.PHONY: build test release docker clean help
+.PHONY: build test lint release docker clean help
 
 # =============================================================================
 # BUILD - Build all platforms + local binary (via Docker with cached modules)
@@ -234,7 +268,7 @@ docker:
 test:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
 	@echo "Running lint, vulnerability, CSS, and Go checks..."
-	@$(GO_DOCKER_RUN) $(GO_TEST_REMOTE_DB_ENV) casjaysdev/go:latest sh -c " \
+	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" $(GO_TEST_REMOTE_DB_ENV) casjaysdev/go:latest sh -c " \
 		TEST_ROOT= && \
 		TEST_BASE=\"$(PROJECT_TMP_DIR)/runs\" && \
 		cleanup() { \
@@ -256,7 +290,7 @@ test:
 		shellcheck tests/*.sh && \
 		shfmt -d -i 2 -ci tests/*.sh && \
 		mkdir -p \$$TEST_ROOT/data && \
-		go test -timeout $(GO_TEST_TIMEOUT) -v -cover ./... -args -test.gocoverdir=\$$TEST_ROOT/data && \
+		go test -timeout $(GO_TEST_TIMEOUT) -v -cover -ldflags \"\$$BUILD_LDFLAGS\" ./... -args -test.gocoverdir=\$$TEST_ROOT/data && \
 		go tool covdata textfmt -i=\$$TEST_ROOT/data -o=\$$TEST_ROOT/coverage.out && \
 		COVERAGE=\$$(go tool cover -func=\$$TEST_ROOT/coverage.out | grep total | awk '{print \$$3}' | sed 's/%//') && \
 		echo \"Coverage: \$$COVERAGE%\" && \
@@ -265,6 +299,20 @@ test:
 		fi && \
 		echo \"Tests complete - Coverage: \$$COVERAGE% (>= 60% required) ✓\""
 	@./tests/run_tests.sh
+
+# =============================================================================
+# LINT - Run Go and shell linters without tests
+# =============================================================================
+lint:
+	@mkdir -p $(GO_CACHE) $(GO_BUILD)
+	@echo "Running Go and shell lint checks..."
+	@$(GO_DOCKER_RUN) casjaysdev/go:latest sh -c ' \
+		set -e; \
+		go mod download; \
+		go vet ./...; \
+		staticcheck ./...; \
+		shellcheck tests/*.sh; \
+		shfmt -d -i 2 -ci tests/*.sh'
 
 # =============================================================================
 # CLEAN - Remove build artifacts
@@ -279,4 +327,4 @@ clean:
 # HELP - List the supported targets
 # =============================================================================
 help:
-	@printf "Targets: build test release docker clean help\n"
+	@printf "Targets: build test lint release docker clean help\n"

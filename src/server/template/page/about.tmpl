@@ -3,7 +3,7 @@
 {{define "content"}}
 <header class="page-header">
   <h1 class="page-title">{{t .Lang "about.title"}} — {{.ProjectName}}</h1>
-  {{if .About.Tagline}}<p class="tagline">{{.About.Tagline}}</p>{{end}}
+  {{if .About.Tagline}}<p>{{.About.Tagline}}</p>{{end}}
   <p class="page-lead">{{.About.Description}}</p>
 </header>
 {{operatorHTML "about"}}

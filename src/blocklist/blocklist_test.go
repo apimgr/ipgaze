@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/apimgr/ipgaze/src/sourcehealth"
 )
 
 func newTestBlocklistManager(t *testing.T, dir string, sources []Source) *blocklistManager {
@@ -304,6 +306,37 @@ func TestLookup_HealthStatusRequiresPerSourceMarker(t *testing.T) {
 	}
 }
 
+func TestUpdateFailureDegradesLastGoodSourceImmediately(t *testing.T) {
+	const sourceID = "update_failure"
+	defer sourcehealth.Clear("blocklist_" + sourceID)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	dataDir := t.TempDir()
+	source := Source{Name: sourceID, Type: "ip", URL: server.URL, File: sourceID + ".txt"}
+	writeTxt(t, dataDir, source.File, "203.0.113.4\n")
+	writeUpdatedMarker(t, dataDir, sourceID, time.Now())
+	var lookup Lookup
+	if err := lookup.LoadDir(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	if got := lookup.HealthStatus(sourceID); got != "ok" {
+		t.Fatalf("initial source health = %q, want ok", got)
+	}
+
+	manager := newTestBlocklistManager(t, dataDir, []Source{source})
+	manager.testHTTPClient = server.Client()
+	if err := manager.UpdateContext(context.Background(), true); err == nil {
+		t.Fatal("UpdateContext succeeded for an unauthorized source")
+	}
+	if got := lookup.HealthStatus(sourceID); got != "degraded" {
+		t.Fatalf("source health after failed update = %q, want degraded", got)
+	}
+}
+
 func TestLookup_Contains_SingleIP(t *testing.T) {
 	dir := t.TempDir()
 	writeTxt(t, dir, "ips.txt", "1.2.3.4\n192.168.0.1\n")
@@ -557,7 +590,8 @@ func TestUpdate_DownloadsAllSources(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("1.2.3.4\n10.0.0.0/8\n")) //nolint:errcheck
+		//nolint:errcheck
+		w.Write([]byte("1.2.3.4\n10.0.0.0/8\n"))
 	}))
 	defer srv.Close()
 
@@ -623,7 +657,8 @@ func TestCountValidEntries_Formats(t *testing.T) {
 func TestUpdate_WritesPerSourceTimestampFile(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("1.1.1.1\n")) //nolint:errcheck
+		//nolint:errcheck
+		w.Write([]byte("1.1.1.1\n"))
 	}))
 	defer srv.Close()
 
@@ -693,7 +728,8 @@ func TestUpdateKeepsFreshnessMarkersIndependentPerSource(t *testing.T) {
 func TestUpdate_CreatesDirIfMissing(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("2.2.2.2\n")) //nolint:errcheck
+		//nolint:errcheck
+		w.Write([]byte("2.2.2.2\n"))
 	}))
 	defer srv.Close()
 
@@ -718,7 +754,8 @@ func TestUpdate_PartialFailure_ReturnsLastError(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("3.3.3.3\n")) //nolint:errcheck
+		//nolint:errcheck
+		w.Write([]byte("3.3.3.3\n"))
 	}))
 	defer srv.Close()
 

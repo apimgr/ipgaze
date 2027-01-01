@@ -46,10 +46,10 @@ type SMTPConfig struct {
 
 // EmailManager handles email sending per AI.md PART 17.
 type EmailManager struct {
-	config          SMTPConfig
-	mu              sync.RWMutex
-	configDir       string
-	templateGlobals map[string]string
+	config           SMTPConfig
+	mu               sync.RWMutex
+	configDir        string
+	templateGlobals  map[string]string
 	deliveryRecorder func(success bool, recipientCount int, stage string)
 }
 

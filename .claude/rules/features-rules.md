@@ -49,7 +49,7 @@
 - Validate downloaded data and staged updates before atomic replacement; preserve recoverable last-good state.
 - Use the documented scheduler, metrics access contract, backup encryption/retention rules, and configurable notification templates.
 
-<!-- Refreshed against AI.md revision 8b5a7b0a604c (2026-12-29). -->
+<!-- Refreshed against AI.md 0.0.202701010244 (2027-01-01). -->
 
 ---
 For complete details, see AI.md PART 17, PART 18, PART 19, PART 20, PART 21, and PART 22

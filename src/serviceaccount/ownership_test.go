@@ -15,7 +15,7 @@ func TestReadMarkerMissingIsNotOwned(t *testing.T) {
 
 func TestWriteAndReadMarker(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "service-account")
-	want := Marker{UID: 321, GID: 321}
+	want := Marker{UID: 321, GID: 321, UserCreated: true, GroupCreated: true}
 	if err := WriteMarker(path, want); err != nil {
 		t.Fatal(err)
 	}
@@ -29,6 +29,30 @@ func TestWriteAndReadMarker(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("marker permissions = %04o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestReadMarkerVersionOneOwnsBothCreatedEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service-account")
+	if err := os.WriteFile(path, []byte("version=1\nuid=321\ngid=322\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, owned, err := ReadMarker(path)
+	want := Marker{UID: 321, GID: 322, UserCreated: true, GroupCreated: true}
+	if err != nil || !owned || got != want {
+		t.Fatalf("version-1 marker = %#v, %t, %v; want %#v", got, owned, err, want)
+	}
+}
+
+func TestWriteAndReadPartialOwnershipMarker(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service-account")
+	want := Marker{UID: 321, GID: 322, GroupCreated: true}
+	if err := WriteMarker(path, want); err != nil {
+		t.Fatal(err)
+	}
+	got, owned, err := ReadMarker(path)
+	if err != nil || !owned || got != want {
+		t.Fatalf("partial marker = %#v, %t, %v; want %#v", got, owned, err, want)
 	}
 }
 

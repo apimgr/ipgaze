@@ -355,7 +355,8 @@ func testConnection(url, token, lang string) tea.Cmd {
 		if err != nil {
 			return testResultMsg{err: setupError(lang, "errors.server_error", err)}
 		}
-		defer resp.Body.Close() //nolint:errcheck
+		//nolint:errcheck
+		defer resp.Body.Close()
 
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			key := "errors.unauthorized"

@@ -33,8 +33,8 @@ func WithSignal(r *http.Request, signal Signal) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), contextKey{}, signal))
 }
 
-// Detect returns the signal applicable to a request when the operator enables it.
-func Detect(r *http.Request, honorGPC, honorDNT bool) Signal {
+// DetectPrivacySignal returns the signal applicable to a request when enabled.
+func DetectPrivacySignal(r *http.Request, honorGPC, honorDNT bool) Signal {
 	if r == nil {
 		return ""
 	}

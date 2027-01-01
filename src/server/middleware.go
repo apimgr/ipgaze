@@ -189,6 +189,10 @@ type recoverResponseWriter struct {
 	wroteHeader bool
 }
 
+func (rw *recoverResponseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
+
 func (rw *recoverResponseWriter) WriteHeader(code int) {
 	rw.wroteHeader = true
 	rw.ResponseWriter.WriteHeader(code)
@@ -254,7 +258,7 @@ func respondToRecoveredPanic(lm *applog.Manager, rw *recoverResponseWriter, w ht
 func PrivacySignalMiddleware(honorGPC, honorDNT bool, logManager *applog.Manager, trust *netutil.TrustResolver) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			signal := privacysignal.Detect(r, honorGPC, honorDNT)
+			signal := privacysignal.DetectPrivacySignal(r, honorGPC, honorDNT)
 			if signal != "" {
 				if logManager != nil {
 					event := "compliance.gpc_honored"
@@ -440,6 +444,10 @@ func newTimingResponseWriter(w http.ResponseWriter) *timingResponseWriter {
 		status:    http.StatusOK,
 		headerMap: make(http.Header),
 	}
+}
+
+func (t *timingResponseWriter) Unwrap() http.ResponseWriter {
+	return t.wrapped
 }
 
 // Header returns the captured header map so inner handlers write to it.
@@ -1004,6 +1012,10 @@ type responseWriter struct {
 	bytesWritten int
 }
 
+func (rw *responseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
+
 func (rw *responseWriter) WriteHeader(code int) {
 	rw.statusCode = code
 	rw.ResponseWriter.WriteHeader(code)
@@ -1052,7 +1064,8 @@ func writeAuthError(w http.ResponseWriter, r *http.Request, code, translationKey
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprintln(w, message) //nolint:errcheck
+		//nolint:errcheck
+		fmt.Fprintln(w, message)
 		return
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")

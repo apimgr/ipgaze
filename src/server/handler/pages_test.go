@@ -114,7 +114,8 @@ func captchaAnswer(t *testing.T, question string) int {
 func newTestPagesHandler() *PagesHandler {
 	return NewPagesHandler("1.0.0", "2024-01-01", netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""), func(w http.ResponseWriter, _ *http.Request, page string, data interface{}) error {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write([]byte("<!-- template: " + page + " -->")) //nolint:errcheck
+		//nolint:errcheck
+		w.Write([]byte("<!-- template: " + page + " -->"))
 		return nil
 	})
 }
@@ -1001,10 +1002,17 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	encryptionKey := make([]byte, 32)
 	cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(encryptionKey)
 	cfg.Server.Contact.Security.Email = "security@example.com"
+	cfg.Server.Contact.Security.Webhooks.Generic = "https://webhook.example.test/security"
+	cfg.Server.Contact.Security.Webhooks.GenericSecret = "webhook-signing-secret"
 	h := newTestPagesHandler()
 	h.DB = conn
 	h.Config = cfg
 	h.EmailMgr = email.NewEmailManager(email.SMTPConfig{Enabled: true, Host: host, Port: port, From: "noreply@example.com", TLS: "none"}, "")
+	var webhookTargets notify.DispatchTargets
+	var webhookEvent notify.Event
+	h.dispatchNotification = func(targets notify.DispatchTargets, event notify.Event) {
+		webhookTargets, webhookEvent = targets, event
+	}
 	var auditEvent string
 	var auditSeverity, auditResult string
 	var auditDetails map[string]any
@@ -1044,6 +1052,9 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	if err != nil || !strings.Contains(string(plain), "Private vulnerability details") || !strings.Contains(string(plain), "reporter@example.net") {
 		t.Fatalf("stored encrypted payload did not decrypt to the private report: err=%v", err)
 	}
+	if strings.Contains(string(plain), `"security_id"`) || strings.Contains(string(plain), securityID) {
+		t.Fatalf("stored encrypted report contains the one-shot security ID: %s", plain)
+	}
 	if creditName != "Reporter Name" {
 		t.Fatalf("stored researcher credit = %q, want plaintext name", creditName)
 	}
@@ -1052,6 +1063,14 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	}
 	if auditDetails["tracking_id"] != trackingID || auditDetails["notified"] != true || auditDetails["severity"] != "high" || auditDetails["component"] != "API" {
 		t.Errorf("security report audit details = %#v", auditDetails)
+	}
+	if webhookTargets.Generic.URL != cfg.Server.Contact.Security.Webhooks.Generic || webhookEvent.Name != "security.report_received" || webhookEvent.Role != "security" || webhookEvent.TrackingID != trackingID {
+		t.Errorf("security summary webhook targets/event = %+v / %+v", webhookTargets, webhookEvent)
+	}
+	for _, privateValue := range []string{"reporter@example.net", "Private vulnerability details", "Private reproduction steps", "Private impact details"} {
+		if strings.Contains(webhookEvent.Body, privateValue) || strings.Contains(webhookEvent.Subject, privateValue) {
+			t.Errorf("security summary webhook contains private value %q", privateValue)
+		}
 	}
 	if strings.Contains(fmt.Sprint(auditDetails), "Private vulnerability details") || strings.Contains(fmt.Sprint(auditDetails), "reporter@example.net") {
 		t.Errorf("security report audit contains report content or researcher PII: %#v", auditDetails)
@@ -1069,6 +1088,67 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	}
 	if !strings.Contains(secondMessage, "From: <noreply@example.com>") {
 		t.Errorf("maintainer notification did not use the configured sender")
+	}
+}
+
+func TestSubmitSecurityReportAdminFallbackEmailContainsSummaryOnly(t *testing.T) {
+	conn, err := db.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := db.EnsureSchema(conn); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	securityID, err := security.CurrentSecurityID(conn, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	question, captchaToken, err := newSimpleCaptcha(context.Background(), conn, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, port, messages := fakeTwoMessageSMTPServer(t)
+	cfg := config.DefaultConfig()
+	encryptionKey := make([]byte, 32)
+	cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(encryptionKey)
+	cfg.Server.Contact.Security.Email = ""
+	cfg.Server.Contact.Admin.Email = "admin@example.com"
+	h := newTestPagesHandler()
+	h.DB = conn
+	h.Config = cfg
+	h.EmailMgr = email.NewEmailManager(email.SMTPConfig{Enabled: true, Host: host, Port: port, From: "noreply@example.com", TLS: "none"}, "")
+	var auditDetails map[string]any
+	h.SecurityAuditLogger = func(_ *http.Request, _ string, _ string, _ string, details map[string]any) {
+		auditDetails = details
+	}
+	req := ContactRequest{
+		Name: "Reporter Name", Email: "reporter@example.net", SecurityID: securityID,
+		FormToken:         h.newContactFormToken(now.Add(-4 * time.Second)),
+		AffectedComponent: "API", Severity: "high", Summary: "Private vulnerability details",
+		StepsToReproduce: "Private reproduction steps", Impact: "Private impact details",
+		CreditPreference: "no", CoordinatedAgreement: true,
+		CaptchaAnswer: strconv.Itoa(captchaAnswer(t, question)), CaptchaID: captchaToken,
+	}
+	trackingID, _, err := h.submitSecurityReport(httptest.NewRequest(http.MethodPost, "https://example.test/api/v1/server/contact", nil), req)
+	if err != nil {
+		t.Fatalf("submitSecurityReport: %v", err)
+	}
+	acknowledgment, summary := <-messages, <-messages
+	if !strings.Contains(acknowledgment, "Tracking ID: "+trackingID) {
+		t.Errorf("researcher acknowledgment missing tracking ID %q", trackingID)
+	}
+	if !strings.Contains(summary, trackingID) || strings.Contains(summary, trackingID+".enc") {
+		t.Errorf("admin fallback email is not a summary: %s", summary)
+	}
+	for _, privateValue := range []string{"reporter@example.net", "Private vulnerability details", "Private reproduction steps", "Private impact details"} {
+		if strings.Contains(summary, privateValue) {
+			t.Errorf("admin fallback summary contains private value %q", privateValue)
+		}
+	}
+	if auditDetails["notified"] != true {
+		t.Errorf("security report audit notified = %#v, want true for summary email", auditDetails["notified"])
 	}
 }
 
@@ -1185,7 +1265,7 @@ func TestValidContactOrigin(t *testing.T) {
 	h := newTestPagesHandler()
 	configureTestOrigin(t, h)
 	h.Config.Server.Port = "443"
-	h.Config.Server.SSL.Enabled = true
+	h.Config.Server.SSL.Enabled = config.SSLModeTrue
 	h.Trust.SetURLConfig(h.Config)
 	request := httptest.NewRequest(http.MethodPost, "https://example.com/server/contact", nil)
 	if validContactOrigin(request, h) {
@@ -1461,7 +1541,6 @@ func TestDispatchContactSubmissionUsesConfiguredFromAndReplyTo(t *testing.T) {
 	host, port, messages := fakeTwoMessageSMTPServer(t)
 	cfg := config.DefaultConfig()
 	cfg.Server.Branding.Title = "Example App"
-	cfg.Server.FQDN = "example.test"
 	cfg.Server.Contact.Abuse.Email = "abuse@example.test"
 	h := newTestPagesHandler()
 	h.Config = cfg
@@ -1695,12 +1774,12 @@ func TestAPIV1ServerContactHandler_CaptchaProviderFailureUsesMaintenanceCode(t *
 
 	h := newTestPagesHandler()
 	h.DB = database
-	config := config.DefaultConfig()
-	config.Server.Pages.Contact.Captcha = "hcaptcha"
-	config.Server.Pages.Contact.CaptchaSiteKey = "test-site-key"
-	config.Server.Pages.Contact.CaptchaSecretKey = "test-secret"
-	config.Server.Pages.Contact.Antispam.MinFillSeconds = 0
-	h.Config = config
+	serverConfig := config.DefaultConfig()
+	serverConfig.Server.Pages.Contact.Captcha = "hcaptcha"
+	serverConfig.Server.Pages.Contact.CaptchaSiteKey = "test-site-key"
+	serverConfig.Server.Pages.Contact.CaptchaSecretKey = "test-secret"
+	serverConfig.Server.Pages.Contact.Antispam.MinFillSeconds = 0
+	h.Config = serverConfig
 	formToken := h.newContactFormToken(time.Now().Add(-4 * time.Second))
 	body, err := json.Marshal(ContactRequest{
 		Name: "Example User", Email: "user@example.com", Type: "privacy", RequestKind: "access",
@@ -2798,7 +2877,7 @@ func TestServerPreferencesUpdateHandler_ResetClearsNonCredentialCookies(t *testi
 	h := newTestPagesHandler()
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader("action=reset&redirect=%2Fabout"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	for _, cookie := range []*http.Cookie{{Name: "theme", Value: "dark"}, {Name: "cookie_consent", Value: "{}"}, {Name: "ccpa_opt_out", Value: "true"}, {Name: "ipgaze_pref_token", Value: "custom"}, {Name: "csrf_token", Value: "csrf"}, {Name: "ipgaze_owner_token_abc123", Value: "secret"}} {
+	for _, cookie := range []*http.Cookie{{Name: "theme", Value: "dark"}, {Name: "cookie_consent", Value: "{}"}, {Name: "ccpa_opt_out", Value: "true"}, {Name: "ipgaze_pref_token", Value: "custom"}, {Name: CSRFCookieName, Value: "csrf"}, {Name: "ipgaze_owner_token_abc123", Value: "secret"}} {
 		req.AddCookie(cookie)
 	}
 	w := httptest.NewRecorder()
@@ -2810,11 +2889,11 @@ func TestServerPreferencesUpdateHandler_ResetClearsNonCredentialCookies(t *testi
 	cookies := map[string]*http.Cookie{}
 	for _, cookie := range res.Cookies() {
 		cookies[cookie.Name] = cookie
-		if cookie.Name != "csrf_token" && cookie.Name != "ipgaze_owner_token_abc123" && cookie.MaxAge != -1 {
+		if cookie.Name != CSRFCookieName && cookie.Name != "ipgaze_owner_token_abc123" && cookie.MaxAge != -1 {
 			t.Errorf("cookie %q MaxAge = %d, want -1 (serialized Max-Age=0)", cookie.Name, cookie.MaxAge)
 		}
 	}
-	if cookies["csrf_token"] != nil || cookies["ipgaze_owner_token_abc123"] != nil {
+	if cookies[CSRFCookieName] != nil || cookies["ipgaze_owner_token_abc123"] != nil {
 		t.Errorf("reset deleted credential cookies: %#v", cookies)
 	}
 	if cookies["theme"] == nil || cookies["cookie_consent"] == nil || cookies["ccpa_opt_out"] == nil || cookies["ipgaze_pref_token"] == nil {
@@ -3327,7 +3406,8 @@ func TestRenderNegotiated_OurCLIGetsJSON(t *testing.T) {
 func TestRenderNegotiated_HTTPToolGetsPlainText(t *testing.T) {
 	h := NewPagesHandler("1.0.0", "2024-01-01", netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""), func(w http.ResponseWriter, _ *http.Request, page string, data interface{}) error {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write([]byte("<html><body><h1>" + page + "</h1></body></html>")) //nolint:errcheck
+		//nolint:errcheck
+		w.Write([]byte("<html><body><h1>" + page + "</h1></body></html>"))
 		return nil
 	})
 	req := httptest.NewRequest(http.MethodGet, "/server/about", nil)

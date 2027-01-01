@@ -10,9 +10,9 @@ import (
 	"github.com/apimgr/ipgaze/src/db"
 )
 
-func TestBackupManifestSourceDriverLegacyFallback(t *testing.T) {
-	if got := backupManifestSourceDriver(map[string]interface{}{"contents": []interface{}{"app_secrets.json", "server.db"}}); got != "sqlite" {
-		t.Fatalf("legacy source driver = %q, want sqlite", got)
+func TestBackupManifestSourceDriverRequiresExplicitCurrentField(t *testing.T) {
+	if got := backupManifestSourceDriver(map[string]interface{}{"contents": []interface{}{"app_secrets.json", "server.db"}}); got != "" {
+		t.Fatalf("missing source driver = %q, want unsupported", got)
 	}
 	if got := backupManifestSourceDriver(map[string]interface{}{"contents": []interface{}{"app_secrets.json"}}); got != "" {
 		t.Fatalf("remote legacy source driver = %q, want unknown", got)
@@ -22,6 +22,9 @@ func TestBackupManifestSourceDriverLegacyFallback(t *testing.T) {
 	}
 	if got := backupManifestSourceDriver(map[string]interface{}{"source_driver": "unknown", "contents": []interface{}{"server.db"}}); got != "" {
 		t.Fatalf("invalid explicit source driver = %q, want unknown", got)
+	}
+	if got := backupManifestSourceDriver(map[string]interface{}{"source_driver": "mariadb"}); got != "" {
+		t.Fatalf("noncanonical source driver = %q, want unsupported", got)
 	}
 }
 
@@ -284,34 +287,6 @@ func TestRestorePendingMarkerRequiresMatchingArchiveAndIsPrivate(t *testing.T) {
 	}
 }
 
-func TestRestoredDatabaseSourcePrefersTopLevelAndFindsLegacyDataDatabase(t *testing.T) {
-	root := t.TempDir()
-	dataDir := filepath.Join(root, "data")
-	legacyDB := filepath.Join(root, "extract", "data", "db")
-	if err := os.MkdirAll(legacyDB, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacyFile := stagedBackupPath(t, filepath.Join(root, "extract"), "data/db/server.db")
-	if err := os.WriteFile(legacyFile, []byte("legacy"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, legacy := restoredDatabaseSource(filepath.Join(root, "extract"), dataDir)
-	if got != legacyDB || !legacy {
-		t.Fatalf("legacy source = (%q, %t), want (%q, true)", got, legacy, legacyDB)
-	}
-	topLevelDB := filepath.Join(root, "extract", "db")
-	if err := os.MkdirAll(topLevelDB, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(stagedBackupPath(t, filepath.Join(root, "extract"), "db/server.db"), []byte("current"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, legacy = restoredDatabaseSource(filepath.Join(root, "extract"), dataDir)
-	if got != topLevelDB || legacy {
-		t.Fatalf("top-level source = (%q, %t), want (%q, false)", got, legacy, topLevelDB)
-	}
-}
-
 func TestRestoreDatabaseDirWritesThroughDatabaseFileLink(t *testing.T) {
 	root := t.TempDir()
 	sourceDir := filepath.Join(root, "archive", "db")
@@ -386,65 +361,6 @@ func TestRestoreDatabaseDirCreatesDanglingLinkTarget(t *testing.T) {
 	}
 	if string(got) != "restored database" {
 		t.Errorf("restored target contents = %q", got)
-	}
-}
-
-func TestRestoreLegacyNestedDatabasePreservesFileLink(t *testing.T) {
-	root := t.TempDir()
-	archiveData := filepath.Join(root, "archive", "data")
-	archiveDB := filepath.Join(archiveData, "db")
-	if err := os.MkdirAll(filepath.Join(archiveDB, "valkey"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	databaseSource := filepath.Join(archiveDB, "server.db")
-	if err := os.WriteFile(databaseSource, []byte("restored database"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(archiveDB, "valkey", "store"), []byte("restored valkey"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dataDir := filepath.Join(root, "live", "data")
-	dbDir := filepath.Join(dataDir, "db")
-	if err := os.MkdirAll(dbDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	databaseTarget := filepath.Join(root, "external", "server.db")
-	if err := os.MkdirAll(filepath.Dir(databaseTarget), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(databaseTarget, []byte("old database"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	databaseLink := filepath.Join(dbDir, "server.db")
-	if err := os.Symlink(databaseTarget, databaseLink); err != nil {
-		t.Skipf("create database symlink: %v", err)
-	}
-	if err := restoreLegacyDatabaseFile(databaseSource, dbDir); err != nil {
-		t.Fatalf("restoreLegacyDatabaseFile(): %v", err)
-	}
-	if err := restoreDataDirPreservingDatabase(archiveData, dataDir); err != nil {
-		t.Fatalf("restoreDataDirPreservingDatabase(): %v", err)
-	}
-	info, err := os.Lstat(databaseLink)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("legacy database symlink was replaced")
-	}
-	got, err := os.ReadFile(databaseTarget)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "restored database" {
-		t.Fatalf("restored target contents = %q", got)
-	}
-	got, err = os.ReadFile(filepath.Join(dbDir, "valkey", "store"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "restored valkey" {
-		t.Fatalf("restored data contents = %q", got)
 	}
 }
 

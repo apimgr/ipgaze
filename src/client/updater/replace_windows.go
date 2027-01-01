@@ -3,10 +3,14 @@
 package updater
 
 import (
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // replaceBinary replaces the running binary on Windows.
@@ -16,8 +20,10 @@ import (
 func replaceBinary(currentPath, newBinaryPath string) error {
 	oldPath := currentPath + ".old"
 
-	// Remove any .old left over from a previous update
-	os.Remove(oldPath)
+	// Clear a stale backup before replacing the currently installed binary.
+	if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove prior backup: %w", err)
+	}
 
 	// Rename running binary to .old (allowed on Windows)
 	if err := os.Rename(currentPath, oldPath); err != nil {
@@ -27,10 +33,26 @@ func replaceBinary(currentPath, newBinaryPath string) error {
 	// Move new binary into place
 	if err := os.Rename(newBinaryPath, currentPath); err != nil {
 		// Attempt to restore the original
-		os.Rename(oldPath, currentPath)
+		if restoreErr := os.Rename(oldPath, currentPath); restoreErr != nil {
+			return errors.Join(fmt.Errorf("move new binary: %w", err), fmt.Errorf("restore original binary: %w", restoreErr))
+		}
 		return fmt.Errorf("move new binary: %w", err)
 	}
+	if err := scheduleDeleteOnReboot(oldPath, windows.MoveFileEx); err != nil {
+		log.Printf("WARN client updater: could not schedule prior binary deletion: %v", err)
+	}
 
+	return nil
+}
+
+func scheduleDeleteOnReboot(path string, moveFileEx func(*uint16, *uint16, uint32) error) error {
+	pathPointer, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return fmt.Errorf("encode prior binary path: %w", err)
+	}
+	if err := moveFileEx(pathPointer, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT); err != nil {
+		return fmt.Errorf("schedule prior binary deletion: %w", err)
+	}
 	return nil
 }
 

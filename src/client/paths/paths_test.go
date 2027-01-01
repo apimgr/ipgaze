@@ -18,7 +18,8 @@ func withEnv(t *testing.T, kvs map[string]string) {
 		if exists {
 			saved[k] = old
 		} else {
-			saved[k] = "\x00" // sentinel: "was not set"
+			// sentinel: "was not set"
+			saved[k] = "\x00"
 		}
 		if err := os.Setenv(k, v); err != nil {
 			t.Fatalf("Setenv(%q): %v", k, err)

@@ -95,7 +95,8 @@ func TestGetWildcardDomain(t *testing.T) {
 		want string
 	}{
 		{"api.example.com", "*.example.com"},
-		{"www.sub.example.co.uk", "*.example.co.uk"}, // eTLD+1 via publicsuffix (co.uk is the public suffix)
+		// eTLD+1 via publicsuffix (co.uk is the public suffix)
+		{"www.sub.example.co.uk", "*.example.co.uk"},
 		{"localhost", ""},
 		{"", ""},
 		{"singleword", ""},
@@ -242,17 +243,25 @@ func TestIsPublicIP(t *testing.T) {
 		{"172.31.255.255", false},
 		{"192.168.0.1", false},
 		{"192.168.255.255", false},
-		{"100.64.0.1", false},  // CGNAT
-		{"169.254.1.1", false}, // link-local
-		{"127.0.0.1", false},   // loopback
-		{"fc00::1", false},     // IPv6 ULA
-		{"fe80::1", false},     // IPv6 link-local
-		{"::1", false},         // IPv6 loopback
+		// CGNAT
+		{"100.64.0.1", false},
+		// link-local
+		{"169.254.1.1", false},
+		// loopback
+		{"127.0.0.1", false},
+		// IPv6 ULA
+		{"fc00::1", false},
+		// IPv6 link-local
+		{"fe80::1", false},
+		// IPv6 loopback
+		{"::1", false},
 		// Public IPs — must return true
 		{"8.8.8.8", true},
 		{"1.1.1.1", true},
-		{"93.184.216.34", true}, // example.com
-		{"2606:4700::1", true},  // Cloudflare IPv6
+		// example.com
+		{"93.184.216.34", true},
+		// Cloudflare IPv6
+		{"2606:4700::1", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.ip, func(t *testing.T) {

@@ -262,6 +262,7 @@ func (m *blocklistManager) UpdateContext(ctx context.Context, force ...bool) err
 		if len(force) == 0 || !force[0] {
 			allowed, err := m.updateAllowed(src)
 			if err != nil {
+				sourcehealth.MarkDegraded("blocklist_" + src.Name)
 				lastErr = errors.Join(lastErr, err)
 				continue
 			}
@@ -270,6 +271,7 @@ func (m *blocklistManager) UpdateContext(ctx context.Context, force ...bool) err
 			}
 		}
 		if err := m.recordUpdateAttempt(src); err != nil {
+			sourcehealth.MarkDegraded("blocklist_" + src.Name)
 			lastErr = errors.Join(lastErr, fmt.Errorf("blocklist %s: record update attempt: %w", src.Name, err))
 			continue
 		}
@@ -278,11 +280,13 @@ func (m *blocklistManager) UpdateContext(ctx context.Context, force ...bool) err
 			var err error
 			client, err = newBlocklistHTTPClientContext(ctx, src.URL, 2*time.Minute, lookupBlocklistIPs, nil)
 			if err != nil {
-				lastErr = fmt.Errorf("blocklist %s: %w", src.Name, err)
+				sourcehealth.MarkDegraded("blocklist_" + src.Name)
+				lastErr = fmt.Errorf("blocklist %s: failed to prepare source request (%T)", src.Name, err)
 				continue
 			}
 		}
 		if err := m.downloadContext(ctx, client, src); err != nil {
+			sourcehealth.MarkDegraded("blocklist_" + src.Name)
 			if _, gone := sourcehealth.Status("blocklist_" + src.Name); !gone {
 				log.Printf("blocklist: failed to download %s: %v", src.Name, err)
 			}
@@ -675,22 +679,22 @@ func (m *blocklistManager) recordUpdateAttempt(src Source) error {
 func (m *blocklistManager) downloadContext(ctx context.Context, client *http.Client, src Source) error {
 	request, err := http.NewRequest(http.MethodGet, src.URL, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("blocklist %s: invalid configured source URL", src.Name)
 	}
 	request = request.WithContext(ctx)
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	resp, err := httpretry.Do(ctx, client, request, 3, time.Second, true)
 	if err != nil {
-		return err
+		return fmt.Errorf("blocklist %s: %w", src.Name, sourcehealth.RedactError(err))
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
-			log.Printf("blocklist: close response body for %s: %v", src.URL, err)
+			log.Printf("blocklist: close response body for %s: %v", sourcehealth.RedactURL(src.URL), sourcehealth.RedactError(err))
 		}
 	}()
 	if resp.StatusCode != http.StatusOK {
 		sourcehealth.MarkGone("blocklist_"+src.Name, src.URL, resp.StatusCode, "degraded")
-		return fmt.Errorf("HTTP %d for %s", resp.StatusCode, src.URL)
+		return fmt.Errorf("HTTP %d for blocklist source %s", resp.StatusCode, src.Name)
 	}
 	// cap response body at 50 MB to prevent unbounded reads
 	limited := io.LimitReader(resp.Body, 50*1024*1024)

@@ -479,7 +479,7 @@ DOCKER_TEST_OPERATOR_TOKEN="$(
 	awk '
 		$1 == "server:" { in_server = 1; next }
 		in_server && /^[^[:space:]]/ { exit }
-		in_server && $1 == "token:" { print $2; exit }
+		in_server && $1 == "operator_token:" { print $2; exit }
 	' "$DOCKER_TEST_ROOT/config/secrets.yml" 2>/dev/null || true
 )"
 DOCKER_TEST_OWNER_TOKEN=""
@@ -496,7 +496,7 @@ if [ -n "$DOCKER_TEST_OPERATOR_TOKEN" ]; then
 		__check 'operator route rejects owner credentials' __expect_status 401 \
 			-H "Authorization: Bearer $DOCKER_TEST_OWNER_TOKEN" \
 			"$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
-		__check 'operator route accepts server.token' __expect_status 200 \
+		__check 'operator route accepts server.operator_token' __expect_status 200 \
 			-H "Authorization: Bearer $DOCKER_TEST_OPERATOR_TOKEN" \
 			"$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
 		__check 'operator route ignores query-string token' __expect_status 401 -G \
@@ -527,7 +527,7 @@ if [ -n "$DOCKER_TEST_OPERATOR_TOKEN" ]; then
 		__fail 'owner-token issuance did not return a token'
 	fi
 else
-	__fail 'server.token was not generated in secrets.yml'
+	__fail 'server.operator_token was not generated in secrets.yml'
 fi
 
 echo '=== Client functionality ==='

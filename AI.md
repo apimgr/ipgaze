@@ -1,4 +1,4 @@
-# {PROJECT_NAME} GO API Specification - 0.0.202612311212
+# {PROJECT_NAME} GO API Specification - 0.0.202701010244
 
 **Name**: {project_name}
 
@@ -933,7 +933,7 @@ Go projects have no `build-toolchain.yml` by default — `casjaysdev/go:latest` 
 - `ko` — build container images from Go source without a Dockerfile
 - `air` — live-reload dev server
 - `buf` — protobuf toolchain; `protoc-gen-go`, `protoc-gen-go-grpc`
-- `goose` — DB migration runner
+- `goose` — DB migration runner (in the image; not used while there are no migrations, "No Migrations")
 - `wire` — compile-time dependency injection
 - `mockgen` (uber/mock) — interface mock generator
 - `stringer` — `String()` method generator for iota types
@@ -1749,7 +1749,7 @@ Purpose:
 2. Does this follow the spec EXACTLY? (If unsure → check spec)
 3. Am I guessing or do I KNOW from the spec? (If guessing → read spec)
 4. Would this pass the compliance checklist? (AI.md FINAL section)
-5. Have I inventoried the WHOLE topic? Grep every term, synonym, file name, number and limit of the rule across code, tests, docs, config, i18n, examples, checklists and `.claude/rules/*.md`, read every hit, change every place that states it, then grep again, and confirm every table, file, key, route and ordering my new text names against its definition (AI.md PART 0, "Search and read before every change")
+5. Have I inventoried the WHOLE topic? Grep every term, synonym, file name, number and limit of the rule across code, tests, docs, config, i18n, examples, checklists and `.claude/rules/*.md`, read every hit, change every place that states it, then grep again, and confirm every table, file, key, route and ordering my new text names against its definition (AI.md "Search and read before every change")
 
 **WHEN IN DOUBT: READ THE SPEC. DO NOT GUESS.** (A UI detail the spec does not define is decided by "UI/UX When a Detail Is Not Defined", not asked.)
 
@@ -2326,7 +2326,7 @@ This distinction exists for clarity. When referring to OS-level resources that b
 |------|------------|
 | **Rate Limiting** | Server protection against abuse/DDoS - NOT usage limits for monetization (we never do that) |
 | **Background Job** | Server-side scheduled or queued task (backup, sync, cleanup) - managed by internal scheduler, NOT cron |
-| **Canonical Terms Only** | New rules, docs, config, APIs, and UI MUST use the current canonical name only. Do NOT add legacy/compatibility aliases, duplicate terms, or migration wording unless the user explicitly asks for a migration feature. That covers the application's data, settings and schema; moving an existing project or its spec files onto this specification is a different thing and keeps its own procedures ("No Migrations"). |
+| **Canonical Terms Only** | New rules, docs, config, APIs, and UI MUST use the current canonical name only. Do NOT add legacy/compatibility aliases, duplicate terms, or migration wording unless the user explicitly asks for a migration feature. That covers the application's data, settings and schema; moving an existing project or its spec files onto this specification is a different thing and keeps its own procedures ("No Migrations"). A spelling this specification lists as accepted for a value (the database types of `DB_TYPE` and `db.cluster`) is not such an alias. |
 
 ## Account Types
 
@@ -3168,7 +3168,7 @@ Purpose: {inferred from code/config}
 - SPEC.md overrides AI.md for project-specific rules only
 - IDEA.md is the project PLAN — must be SPEC compliant
 - If IDEA.md conflicts with AI.md, AI.md wins — fix IDEA.md
-- No SPEC.md (or an empty one) → AI.md alone is the authority; IDEA.md non-goals only scope the template's optional capabilities (see PART 0 → "IDEA.md Is the WHAT, AI.md Is the HOW" and "IDEA.md Alignment (WHAT vs HOW)")
+- No SPEC.md (or an empty one) → AI.md alone is the authority; IDEA.md non-goals only scope the template's optional capabilities (see "IDEA.md Is the WHAT, AI.md Is the HOW" and "IDEA.md Alignment (WHAT vs HOW)")
 
 ## Mandatory Compliance Schedule
 
@@ -3818,7 +3818,7 @@ When the specification is unclear:
 | **CLI commands** | `serve`, `migrate`, `--maintenance` - same interface everywhere |
 | **Flag formats** | Short/long flag patterns, output formats |
 | **Makefile structure** | Targets, variables, Docker commands |
-| **Makefile targets** | `build`, `test`, `release`, `docker`, `clean`, `help` |
+| **Makefile targets** | `build`, `test`, `lint`, `release`, `docker`, `clean`, `help` |
 | **CI/CD workflows** | GitHub/Gitea/Jenkins pipeline structure |
 | **Directory layout** | `src/`, `docker/`, and committed project files; no generated output directories |
 | **Config file format** | YAML structure, standard keys |
@@ -5266,7 +5266,7 @@ link := fmt.Sprintf("https://%s/api/%s/items/%s", cfg.FQDN, apiVersion, itemID)
 // ❌ WRONG — proxy-blind helper; physically cannot read X-Forwarded-* headers
 // See PART 8 → BuildURL / URL Variable Resolution for the full request-aware implementation.
 
-// ✅ CORRECT — request-aware; reverse-proxy headers first (PART 8 → "BuildURL")
+// ✅ CORRECT — request-aware; reverse-proxy headers first (PART 8 → "Smart FQDN Detection (Live Reload)")
 link := BuildURL(r, "/api/"+apiVersion+"/items/"+itemID)
 ```
 
@@ -5999,7 +5999,7 @@ jobs:
 
 ### License Verification Script
 
-**Scan scope and reviewed overrides.** The scan covers the packages of the shipped binaries, `./src/...`; `tests/` and tooling are not shipped and are not scanned. A dependency whose license the scanner cannot classify (`Unknown`, for example a BSD-3-Clause text with a non-standard copyright line) is resolved by a reviewed override, never by skipping the check: `.github/license-overrides.txt` holds one line per module, `{module path} {SPDX id} {reviewer note}`, added only after a person read that module's license statement: its LICENSE file (the official repository's root LICENSE at that module version counts when the module archive omits it) or, when there is none, the README, COPYING or NOTICE file that states the license. The scan ignores that one module and the override's SPDX id takes its place in the report, so the license check still sees it; a module not listed, and a denied or AGPL id that `license-exceptions.txt` does not cover, still fails the scan, and a missing file means no overrides. The file is whitespace-separated, never comma-separated: the `{module},{SPDX}` pairs in the examples are only the csv rows the verifier appends to the scanner's report. The scanner reads only the first two fields; everything after them is the reviewer note (free text: who read which file, and when), which stays in the committed file as the review record (the maintainer's handle who read the file, and the date; an AI is never named as reviewer, and an AI-assisted review is recorded as the maintainer's own), and a line starting with `#` is a comment. A module whose archive has NO LICENSE file is never overridden on a guess: either its archive or repository states the license in README, COPYING or NOTICE, which the person reads and the reviewer note names by file, or the license cannot be established and the dependency is replaced or removed.
+**Scan scope and reviewed overrides.** The scan covers the packages of the shipped binaries, `./src/...`; `tests/` and tooling are not shipped and are not scanned. A dependency whose license the scanner cannot classify (`Unknown`, for example a BSD-3-Clause text with a non-standard copyright line) is resolved by a reviewed override, never by skipping the check: `.github/license-overrides.txt` holds one line per module, `{module path} {SPDX id} {reviewer note}`, added only after a person read that module's license statement: its LICENSE file (the official repository's root LICENSE at that module version counts when the module archive omits it) or, when there is none, the README, COPYING or NOTICE file that states the license. The scan ignores that one module and the override's SPDX id takes its place in the report, so the license check still sees it; a module not listed, and a denied or AGPL id that `license-exceptions.txt` does not cover, still fails the scan, and a missing file means no overrides. The file is whitespace-separated, never comma-separated: the `{module},{SPDX}` pairs in the examples are only the csv rows the verifier appends to the scanner's report. The scanner reads only the first two fields; everything after them is the reviewer note (free text: who read which file, and when), which stays in the committed file as the review record (the maintainer's handle who read the file, and the date; an AI is never named as reviewer, and an AI-assisted review is recorded as the maintainer's own), and a line starting with `#` is a comment. A module is never overridden on a guess: when its archive has no LICENSE file, either the official repository's root LICENSE at that module version states the license, or a README, COPYING or NOTICE of the archive or repository does, which the person reads and the reviewer note names by file, or the license cannot be established and the dependency is replaced or removed.
 
 **Include in project repository:**
 
@@ -8030,7 +8030,7 @@ This applies to:
 - Empty string or unset → use default value
 - **Never hardcode a boolean:** every boolean that is read (configuration, environment, flag, form field, cookie, query, prompt reply) goes through these truthy/falsey words; never compare it with a literal `yes`, `no`, `1`, `0`, `true`, `false` or `on`.
 - **`ask` is neither truthy nor falsey:** it means ask the user. A setting that offers `ask` beside the boolean words prompts, and the reply is parsed with these words; an empty reply takes the prompt's default and any other unrecognized reply asks again. Where nobody can be asked (no TTY, a service, a non-interactive run) the prompt's default applies. On a setting that does not offer it, `ask` is an invalid value.
-- Invalid value → depends on the input class. CONFIGURATION input (config files, environment variables, flags that configure the server) never errors: `ParseBoolOrDefault` warns once and ignores that layer's value, so the next lower layer applies (the built-in default last) and startup never stops (PART 5 "Invalid → default"). REQUEST input (API query parameters, form fields, JSON body fields) is an error: `ParseBool` returns it and the handler answers a validation error (`422`), never a silent default
+- Invalid value → depends on the input class. CONFIGURATION input (config files, environment variables, flags that configure the server) never errors: `ParseBoolOrDefault` warns once and ignores that layer's value, so the next lower layer applies (the built-in default last) and startup never stops (PART 12 "Invalid → default"). REQUEST input (API query parameters, form fields, JSON body fields) is an error: `ParseBool` returns it and the handler answers a validation error (`422`), never a silent default
 
 **Go Implementation (`src/config/bool.go`):**
 
@@ -8082,7 +8082,7 @@ func ParseBool(s string, defaultVal bool) (bool, error) {
 
 // ParseBoolOrDefault is the helper for ALL configuration input (environment variables, config files, flags): an invalid value
 // never fails startup, it is ignored with ONE warning that names the setting, and `defaultVal` is what the next lower layer gives (the built-in default at the bottom). There is deliberately no
-// panicking variant: a bad configuration value must never stop the server (PART 5 -> "Invalid → default").
+// panicking variant: a bad configuration value must never stop the server (PART 12 -> "Invalid → default").
 func ParseBoolOrDefault(name, s string, defaultVal bool) bool {
 	val, err := ParseBool(s, defaultVal)
 	if err != nil {
@@ -8663,7 +8663,7 @@ Only tasks an operator may turn off have `enabled`; every other task always runs
 | `backup.encryption.password` | `""` | | Setting it encrypts backups (secret) |
 | `update.branch` | `stable` | | Release channel: `stable`, `beta` or `devel` |
 | `update.auto_install` | `false` | | Install updates instead of only announcing them; needs the update check |
-| `update.defer` | `0` | days | Wait this long after a release before installing it |
+| `update.defer` | `0` | duration; a bare number is days | Wait this long after a release before installing it |
 | `update.min_version.cli` | `""` | | Oldest CLI accepted; empty accepts any |
 | `cli.binary_download.require_auth` | `false` | | A token is needed to download the CLI |
 
@@ -8873,14 +8873,17 @@ These values are constants in code, never settings. A key of this name in a conf
 
 ### No Migrations
 
-**This specification carries no migrations.** There is no legacy key name, legacy column, legacy table or renamed-file upgrade, and none is added until the user declares that migrations start at a named specification version.
+**This specification carries migration support and, for now, no migrations.** No migration step, legacy key name, legacy column, legacy table or renamed-file upgrade exists, and none is added until the user declares that migrations start at a named specification version, which is when the reset is turned off.
 
-- **Existing migrations are removed.** A project that carries migration code deletes all of it: migration files, directories, tools and commands; data conversions and backfills; handling of legacy keys, columns, tables, paths and formats; table rebuilds and their snapshots; and the tests and documentation for them. Every table is written in its final form in its `CREATE TABLE` statement and every key under its current name. A column added after the reset cutoff is in that statement and also has a guarded `ADD COLUMN`, so an install at or above the cutoff gains it without a reset (PART 10); that is the only schema statement an existing table ever gets.
+- **Every project supports migrations.** It carries an ordered list of migration steps, each with the specification version it belongs to, a runner that at startup, after the schema step, applies the steps newer than the install's record, and a test that runs a fixture step. The list is empty while migrations are off, and the runner then does nothing and writes nothing. After a step succeeds the runner writes that step's version as the record, so a completed step never runs again; a failed step leaves the record and runs again at the next start, so every step is safe to repeat. A test hands the runner its fixture step; the shipped list holds none.
+- **Actual migrations are removed.** A project that carries any deletes them: migration steps, files, tools and commands; data conversions and backfills; handling of legacy keys, columns, tables, paths and formats; table rebuilds and their snapshots; and the tests and documentation for them. The list, the runner and its test stay. Every table is written in its final form in its `CREATE TABLE` statement and every key under its current name. A column added after the reset cutoff is in that statement and also has a guarded `ADD COLUMN`, so an install at or above the cutoff gains it without a reset (PART 10); that is the only schema statement that changes an existing table. Creating a missing table, index, view or trigger is not a change to one, and the schema step does it at every start (PART 10).
+- **A reset or migration cleanup never deletes the defaults in the code (NON-NEGOTIABLE).** "Delete", "wipe", "remove" and "reset" in these rules mean what an install has on its machine (config files, data, cache, log and backup directories, database tables and stored credentials) and the compatibility code named above. The default settings and values written in the code, the schema, the seed and built-in data and the embedded files all stay: they are what a wiped install starts from again.
+- **Why a reset, and what the project does meanwhile.** The changes are too large to migrate, so existing installs are reset instead. While migrations are off the project removes every existing migration and the compatibility code around it, keeps the migration list and runner (rewritten clean, with no step), writes every schema, key and name in its final form, cleans up the code, renames and fixes what is wrong and fixes every bug it finds; nothing is written to keep an old form, name or file working.
 - **Verifying an older password hash is not a migration.** A stored bcrypt hash is verified and replaced with Argon2id at the next successful sign-in, at every version and with migrations off (PART 11). It matters only for an install that is not reset; a reset install holds no old hash. New hashes are always Argon2id.
 - **Handling what an operator writes today is not a migration.** Moving a credential written in `server.yml` or a drop-in (a URL token included) into `secrets.yml`, and encrypting a credential written in plain text, are current features that run at every version ("Secrets File").
 - The title line of this specification ends with its version, `{major}.{minor}.{%Y%m%d%H%M}`.
 - The **reset cutoff** is `202612311211`. It moves only when a change to this specification alters a setting or the database schema. This specification's cutoff is never later than the timestamp of its title line, so an install made from this version is never below it; a project's `reset_cutoff` may be later, a future time included.
-- At first run the server records the title line's `%Y%m%d%H%M` as `server.spec_version` in `server.yml` and in the `server_state` table of `server.db` (`srv_server_state` in a remote database). The value is the build constant `{PROJECT_NAME}_SPEC_VERSION`, and a test fails when it disagrees with the title line of `AI.md`. The value actually written is the later of it and a `reset_cutoff` of `SPEC.md` that has been reached. A first run is a start that finds neither a record nor a database; it writes the record whether or not `app_reset` is on. An install that already exists gets a record written only by a reset, so with the reset off a missing or older record stays as it is and a later enabled reset still finds it.
+- At first run the server records the title line's `%Y%m%d%H%M` as `server.spec_version` in `server.yml` and in the `server_state` table of `server.db` (`srv_server_state` in a remote database). The value is the build constant `{PROJECT_NAME}_SPEC_VERSION`, and a test fails when it disagrees with the title line of `AI.md`. The value actually written is the later of it and a `reset_cutoff` of `SPEC.md` that has been reached; like every use of that line, it counts only while `app_reset` is truthy. A `reset_floor` always counts: the value written is never older than it. A first run is a start that finds neither a record nor anything the application stored before (a database, or a file in its data directory); a missing config file alone does not make it one; it writes the record whether or not `app_reset` is on. An install that already exists gets a record written only by a reset or by the migration runner, so with the reset off a missing or older record stays as it is and a later enabled reset still finds it.
 - **The reset is off unless `SPEC.md` turns it on (NON-NEGOTIABLE).** These rules delete data, so they apply to a project only when its `SPEC.md` holds this override, and never otherwise:
 
   ```markdown
@@ -8892,25 +8895,27 @@ These values are constants in code, never settings. A key of this name in a conf
 
   - **Only this, only there.** The line `app_reset:` stands under the heading `## App reset` of `SPEC.md`, outside code blocks and comments, with a truthy value ("Boolean Handling"). No file, an absent section or line, a falsey, empty or unrecognized value, or two lines that disagree all mean off. `AI.md` (the example above included), `IDEA.md`, `TODO.AI.md`, a configuration key, an environment variable, a CLI flag and an API call can never turn it on.
   - **The AI sets and removes it, for two reasons only.** The temporary rule below, and the user asking to turn the reset on or off or to force one; where the two differ the user's word wins. Beyond these, its only write is a newer `reset_cutoff` for a breaking change in a project that already has the reset on (below); it has no other ground to write these lines and never proposes a reset as a fix; the check of `SPEC.md` after a newer cutoff leaves it as it is.
-  - **Decided at build time.** The binary carries one constant, `AppReset`, set from `SPEC.md` when it is built and `false` by default. With `false`, step 0 changes nothing: it only reads the record to give the one WARN below, and drops and deletes nothing. A test fails when the constant and `SPEC.md` disagree.
-  - **Off and behind the cutoff:** nothing is deleted; one WARN says the install is older than the cutoff and `app_reset` is not set, and startup continues.
+  - **Decided at build time.** The binary carries one constant, `AppReset`, set from `SPEC.md` when it is built and `false` by default. With `false` and no floor, step 0 changes nothing but its lock file (the record of a first run is written by normal startup, not by step 0): it only reads the record to give the one WARN below, and drops and deletes nothing. A test fails when the constant and `SPEC.md` disagree.
+  - **Off and behind the cutoff:** an install older than the `reset_floor` below is reset; any other is left as it is, one WARN says it is older than the cutoff and `app_reset` is not set, and startup continues.
   - **On:** an install is still reset only when its record is older than the cutoff, so a restart never resets it twice.
   - **`reset_cutoff` (optional).** A `%Y%m%d%H%M` under the same heading, read only while `app_reset` is truthy. The cutoff in force is the later of it and this specification's, and the value recorded at first run is the later of it and the title line's timestamp, so one value resets an install exactly once. The AI sets a newer value (the current time, `date -u +%Y%m%d%H%M`) when the user asks for another reset, or for the point the user names, and on its own, in the same commit, whenever it makes a breaking change in a project whose `app_reset` is truthy: a setting or the database schema changes in a way an existing install cannot take as it is (a rename, a removal, a type or constraint change, data that would have to move). An addition with a default is not one. A date or time the user gives in any form (`10pm two days from now`, `jan 16, 26`, `tonight`) is converted by the AI to `YYYYMMDDHHMM`: it is read as the user's local time and written in UTC, a date without a time means 00:00, a date without a year the current year, and the AI states the result back in both, asking only when the words fit two different moments. A value in the future is allowed and takes effect when that time is reached: until then it counts neither in the comparison nor in the value recorded at first run, so the first start after it resets an install made before it. A value that is not twelve digits fails the build. It is set at build time as the constant `AppResetCutoff`.
-  - **Turning it off:** `app_reset: false`, or removing the section once the temporary rule below is gone; the project is then built again, and no reset code runs.
-- **Temporary, while migrations are off: the AI turns the reset on.** In every project the AI adds the override to `SPEC.md` (creating the file when there is none) when it next works on the project, with the extra line `set_by: specification` under the same heading. It adds nothing when `SPEC.md` already has an `app_reset` line, and never changes a line the user decided, `app_reset: false` included. When this specification no longer holds this paragraph, the AI removes every `## App reset` section marked `set_by: specification`, and the next build carries no reset.
-- **Reset is step 0 of startup, then startup runs as normal.** It exists only for a project whose `SPEC.md` sets `app_reset` (above); without that, none of the following happens. Only a server start runs it, never `--help`, `--version`, `--status`, `--service`, `--maintenance` or `--update`. It runs in exactly this order, and each step uses only what the earlier ones produced:
-  1. **Run context and paths.** Resolve root or user, container or host, and every app directory. When another instance of this server is running, stop here as a normal start does; nothing is touched.
+  - **`reset_floor`: installs from before migrations are always reset.** When the user has the reset turned off so that migrations start, the AI sets `app_reset: false` and writes `reset_floor: {the cutoff then in force}` under the same heading, in the same commit. From then on an install whose record is missing or older than the floor is reset in every later build, whatever `app_reset` says and however many builds it skipped; an install at or above the floor is never reset and is migrated. The floor is never lowered or removed, it is set at build time as the constant `AppResetFloor`, and a project that never had the reset on has none. While `app_reset` is off, the floor is the cutoff the steps below compare against.
+  - **Turning it off:** `app_reset: false` together with `reset_floor`, as above; the section then stays in `SPEC.md`. A project that never had the reset on removes the section, or keeps `app_reset: false`.
+- **Temporary, while migrations are off: the AI turns the reset on.** A new project, one with no application code when the AI first works on it, has no install to reset: the AI adds nothing there. In every other project the AI adds the override to `SPEC.md` (creating the file when there is none) when it next works on the project, with the extra line `set_by: specification` under the same heading. It adds nothing when `SPEC.md` already has an `app_reset` line, and never changes a line the user decided, `app_reset: false` included. When this specification no longer holds this paragraph, the AI turns every `## App reset` section marked `set_by: specification` into `app_reset: false` with its `reset_floor`, as above.
+- **Reset is step 0 of startup, then startup runs as normal.** It deletes only for a project whose `SPEC.md` sets `app_reset` or a `reset_floor` (above); without either it only reads the record, gives the one WARN for an install older than the cutoff and goes on. Only a server start runs it, never `--help`, `--version`, `--status`, `--service`, `--maintenance` or `--update`. It runs in exactly this order, and each step uses only what the earlier ones produced:
+  1. **Run context and paths.** Resolve root or user, container or host, and every app directory. Every instance holds a shared advisory lock on `{config_dir}/instance.lock` (the file and its directory are created when missing) from here until it exits, whether or not its build can reset. A start with a stale store takes that lock exclusive before it changes anything; when it cannot, another instance is running: stop as "already running". It also stops when the PID file (the path of `--pid`, else `PID_FILE`, else the platform default; no configuration is read) names another running instance of this server; `server.pid_file` is not read here. Nothing else is touched.
   2. **Read the configuration, read-only.** `server.yml`, `server.d/`, `secrets.yml` and, when nothing is saved, the init-only `DATABASE_URL`, `DB_*`, `CACHE_URL` and `CACHE_*`, with `${NAME}` references expanded. Current key names only. Nothing is written, generated or defaulted to disk; the private-path rules apply to this read as to any other, and a permission they correct is the one change allowed. Step 0 is not a setup command, so the rule that setup never resets a configuration does not apply to it.
   3. **Connect to the database.** Open the database named by `db.url` or `db.driver`, with the TLS files the configuration names; without a remote database, open `server.db` read-only. When a configured remote database, the primary or any member, cannot be reached, delete nothing: startup continues into `maintenance` and the next start tries again.
-  4. **Read the two records.** The database's, `server_state`, and the node's own, `server.spec_version` in its `server.yml`. An install that has run has a record or a database (the local mirror counts); a configuration written by hand for a first start has neither and is never wiped. A store is **stale** when its record is missing or older than the cutoff. When neither is stale, close the connections and go to normal startup.
+  4. **Read the two records.** The database's, `server_state`, and the node's own, `server.spec_version` in its `server.yml`. An install that has run has a record or a database (the local mirror counts); a configuration written by hand for a first start has neither and is never wiped. A store is **stale** when its record is missing or older than the cutoff; a database that holds none of the application's tables is not a store and is never stale. When neither is stale, close the connections and go to normal startup.
   5. **Reset the database**, when it is stale: remove the application's cache keys (an unreachable cache is one WARN), then drop every table of the application, on the primary, dependent tables first and `server_state` last, so an interrupted drop runs again. On a remote database the database itself, and tables that are not the application's, stay. A SQLite database is reset by this same drop, wherever its file is; step 6 then also deletes the files that lie inside application-owned directories.
   6. **Wipe the directories**, when the node's store is stale, and only after step 5 has succeeded where it applies (on any failure in step 5 nothing is deleted). The connection settings are kept, so the next run uses the same database. In exactly this order:
-     1. Rewrite `secrets.yml`, then `server.yml`, each atomically, holding only the connection keys (`db.*` and `db.cache.*`) that step 2 read from any of the files, as they are written there (`${NAME}` references stay references), and in `server.yml` `server.spec_version: 0`.
-     2. Delete everything else in the config, data, database, cache, log and backup directories, `server.d/`, backups and mirror or sync state included. **Kept, when they exist:** those two files, `{config_dir}/ssl/`, the `tor/` and `i2p/` directories of the config and data directories, and the audit log (`audit.log`, its `.anchor` and `{log_dir}/audit/`). A symbolic link found inside a tree is removed and never followed. An app path that is itself a link ("Symlinked App Paths") keeps its link: in a linked directory only the files and directories this specification gives that directory are deleted, anything else stays and is named in one WARN; a linked database file has its target and journal files deleted; a linked `server.yml` or `secrets.yml` is rewritten in the target's directory. Only directories the application owns are wiped ("Path Checks"): a configured data, cache, log, database or backup path outside the app-owned tree (a configured value, unlike a symlink at an app path) is left untouched by this step (an external database's application tables were already dropped in step 5) and named in one WARN. Normal startup's "Path Checks" then apply to it as on any start.
-     3. Remove `server.spec_version` from `server.yml`, atomically. Until this last write the old record stands, so an interrupted wipe runs again with the settings intact.
+     1. Rewrite `secrets.yml`, then `server.yml`, each atomically, holding only the connection keys (`db.*` and `db.cache.*`) that step 2 read from any of the files, as they are written there (`${NAME}` references stay references), and in `server.yml` `server.spec_version: 0`, the marker that a wipe is under way: 0 is older than every cutoff, so an interrupted wipe is stale and runs again.
+     2. Delete everything else in the config, data, database, cache, log and backup directories, `server.d/`, backups and mirror or sync state included. **Kept, when they exist:** those two files, `{config_dir}/instance.lock`, the SQLite database files with their journals when step 5 did not reset them (the database record is current), `{config_dir}/ssl/`, the `tor/` and `i2p/` directories of the config and data directories, and the audit log (`audit.log`, its `.anchor` and `{log_dir}/audit/`). A symbolic link found inside a tree is removed and never followed. An app path that is itself a link ("Symlinked App Paths") keeps its link: in a linked directory only the files and directories this specification gives that directory are deleted, anything else stays and is named in one WARN; a linked database file that step 5 reset has its target and journal files deleted; a linked `server.yml` or `secrets.yml` is rewritten in the target's directory. Only directories the application owns are wiped ("Path Checks"): a configured data, cache, log, database or backup path outside the app-owned tree (a configured value, unlike a symlink at an app path) is left untouched by this step (an external database's application tables were already dropped in step 5) and named in one WARN. Normal startup's "Path Checks" then apply to it as on any start.
+     3. Replace the marker in `server.yml` with the `server.spec_version` a first run records, atomically. This is the last write: until it the marker stands, so an interrupted wipe runs again with the settings intact. Normal startup writes the same value into `server_state` once the schema step has created it.
   7. **Continue as normal.** Close every connection, discard the loaded configuration, log one WARN naming the recorded and required versions, and go on with the next startup step. Nothing after step 0 knows that a reset happened: it is an ordinary first run whose database connection is already configured, and the operator sets the rest up again.
-- **A database connected later is checked the same way.** With `app_reset` set, whenever the server connects to a database that holds the application's tables and whose record is missing or older than the cutoff (setup, a changed `db.url`), step 5 runs on it before the schema step.
+- **A database connected later is checked the same way.** With `app_reset` or a `reset_floor` set, whenever the server connects to a database that holds the application's tables and whose record is missing or older than the cutoff (setup, a changed `db.url`), step 5 runs on it before the schema step.
 - An install at or after the cutoff is never reset.
+- **The client resets too.** The client runs the same step 0 on its own data, with the constants of its own build, whenever it starts to do work (never for `--help`, `--version` or shell completions) and before anything else reads or writes that data. The record is `app.spec_version` in the component's configuration file (`cli.yml`), under the first-run and record rules above. A stale component deletes everything this specification gives it: configuration files and profiles, tokens, data, cache, logs and its entries in the OS credential store, the file holding the record last; only `ssl/`, `tor/`, `i2p/` and an audit log are kept, and nothing of another component sharing a directory is touched. No connection setting is kept: the client is configured again.
 - **The reset is destructive and asks for no confirmation.** When `SPEC.md` turns it on, it overrides the confirmation rules for destructive actions. The project's README and documentation say so plainly: what is deleted, what is kept, and that there is no backup to restore afterwards.
 - **A newer reset cutoff also regenerates the project's Markdown.** The AI reads and does everything in PARTS 0–4 again: every Markdown file this specification has the project generate (loaders, `.claude/rules/`, README, license notices) is regenerated from the current `AI.md`, and generated rules and files it no longer defines are removed; a hand-written document is brought up to date, not deleted. `AI.md` is never changed by this. `IDEA.md` is not regenerated but is updated wherever it relies on a rule, key, name or feature of an older `AI.md`, without changing the product it describes. `SPEC.md` is checked against the current `AI.md`: an entry that is now covered or contradicted is removed or corrected. `TODO.AI.md` keeps only items that still apply. The regenerated `CLAUDE.md` records the cutoff, so this happens once per cutoff.
 - Changing the database type and moving an existing code base onto this specification are features, not migrations, and keep their own procedures. The database-type switch (SQLite to remote, remote to SQLite, the export when a node leaves) copies rows between databases that both have the current schema; it never converts an older schema, and a reset below the cutoff happens before it.
@@ -8951,7 +8956,7 @@ These values are constants in code, never settings. A key of this name in a conf
 
 | Variable | Field | Values |
 |----------|-------|--------|
-| `DB_TYPE` | `driver` | `sqlite` (`sqlite3`), `postgres` (`pgsql`, `postgresql`), `mysql` (`mariadb`), `mssql`, `libsql` (`turso`), case-insensitive. The spellings in parentheses are current spellings of the value, not legacy aliases |
+| `DB_TYPE` | `driver` | `sqlite` (`sqlite3`), `postgres` (`pgsql`, `postgresql`), `mysql` (`mariadb`), `mssql`, `libsql` (`turso`), case-insensitive. The spellings in parentheses are current spellings of the value, not legacy aliases: each is accepted as input, and the server stores and shows the name outside the parentheses |
 | `DB_HOST` | `host` | a host name or IP (`mydbserver`); a Unix socket as `unix:///run/postgresql` (PostgreSQL: the socket directory) or `unix:///run/mysqld/mysqld.sock` (MySQL/MariaDB: the socket file); a libSQL host (`your-db.turso.io`, used as `libsql://{host}`); or, for SQLite, the database file as `file:///{db_dir}/server.db` or an absolute path (`/{db_dir}/server.db`). A SQLite file is saved as the URL (`db.url`), not as `host` |
 | `DB_PORT` | `port` | The port; the driver's default when unset (PostgreSQL `5432`, MySQL/MariaDB `3306`, SQL Server `1433`) |
 | `DB_NAME` | `name` | The database name |
@@ -8978,14 +8983,14 @@ These values are constants in code, never settings. A key of this name in a conf
 |------|----------|
 | **Precedence** | First run, with no saved connection: the environment variable seeds the saved connection (a URL that carries a credential goes to `secrets.yml`, any other to `server.yml`); after that the variable is IGNORED, and one warning (variable name only) is logged when it differs from the saved value. Every later change comes from the CLI or the files. At any time a saved `url` wins over the separate fields (`db.host`, `db.port`, `db.name`, `db.user`, `db.password`, `db.tls.mode`, and the cache equivalents), which are then ignored; the database `token` always applies, because a libSQL URL never carries it ("libSQL token in a URL") |
 | **Driver** | The scheme (or a native connection string's own form) selects the driver ("Accepted forms"). When `DB_TYPE` disagrees with it, the connection string wins, with one warning |
-| **Native forms** | Besides URLs, each driver's OWN documented connection-string form is accepted and parsed into the same fields: SQL Server ADO.NET (`Server=myServerAddress;Database=myDataBase;User Id=myUsername;Password=myPassword;Encrypt=True;TrustServerCertificate=True`: `;`-separated `Key=Value` pairs, keys case-insensitive, `Server=host,port` for a port, a value holding `;` written in braces `{...}`; `Encrypt=True` turns TLS on, `TrustServerCertificate=True` leaves the certificate unverified ("require") and `False` verifies it ("verify-full")) and PostgreSQL libpq key-value (`host=mydbserver port=5432 dbname=mydb user=root password=secret sslmode=require`: space-separated, a value holding spaces in single quotes). A native string is stored as given and follows every rule of this table (a `Password`/`password` in it makes it a secret, and it is shown redacted) |
+| **Native forms** | Besides URLs, each driver's OWN documented connection-string form is accepted and parsed into the same fields: SQL Server ADO.NET (`Server=myServerAddress;Database=myDataBase;User Id=myUsername;Password=myPassword;Encrypt=True;TrustServerCertificate=True`: `;`-separated `Key=Value` pairs, keys case-insensitive, `Server=host,port` for a port, an optional `tcp:` prefix, `UID` and `PWD` as `User Id` and `Password`, `Data Source` as `Server`, `yes` and `no` as `True` and `False`, a value holding `;` written in braces `{...}`; `Encrypt=True` turns TLS on, `TrustServerCertificate=True` leaves the certificate unverified ("require") and `False` verifies it ("verify-full")) and PostgreSQL libpq key-value (`host=mydbserver port=5432 dbname=mydb user=root password=secret sslmode=require`: space-separated, a value holding spaces in single quotes). A native string is stored as given and follows every rule of this table (a `Password`/`password` in it makes it a secret, and it is shown redacted) |
 | **Not accepted** | `jdbc:` URLs and a key-value form of any other driver. The server reports one error that names the key and says "use the URL form or the driver's native form", never the value. The "Invalid → default" rule does NOT apply to a connection URL: a rejected database URL is never replaced by another database (not even SQLite) and is reported exactly like an unreachable database: the process still starts, enters maintenance mode with the database-connection reason ("Maintenance Mode"), and serves the maintenance page and the health endpoint. Like every `db.*` setting, a corrected URL is restart-required ("Smart Config Reload"): it applies at the next start, which `--service restart` triggers; the running process never swaps its active database. Self-healing ("Maintenance Mode") only reconnects to the connection the process started with, during an outage or otherwise; no recovery path applies a changed URL to a running server, so the restart rule has no exception. It is the one configuration value with no default substitute, and it never stops startup |
-| **Encoding** | The user does NOT have to encode a password. The userinfo ends at the LAST `@` before the host (a host name cannot contain `@`), and the user name is split from the password at the FIRST `:`, so a password may hold `@`, `:`, `/`, `?`, `#`, `[`, `]` and spaces as typed. A valid `%XX` is read as already encoded and decoded; a `%` that is not followed by two hex digits is a literal. A password that literally contains something like `%41` is ambiguous: put it in the separate `password` field (raw value) or write the percent sign as `%25`. Query values are left as written. The server never rewrites a URL it was given; a URL it builds itself (for example from the setup wizard fields) is percent-encoded per RFC 3986. In a Docker Compose file a `$` in the value must be written `$$` (Compose's own rule) |
+| **Encoding** | The user does NOT have to encode a password. The userinfo ends at the LAST `@` before the host (a host name cannot contain `@`), and the user name is split from the password at the FIRST `:`, so a password may hold `@`, `:`, `/`, `?`, `#`, `[`, `]` and spaces as typed. A valid `%XX` is read as already encoded and decoded; a `%` that is not followed by two hex digits is a literal. A password that literally contains something like `%41` is ambiguous: put it in the separate `password` field (raw value) or write the percent sign as `%25`. Query values are left as written. The server never rewrites a URL it was given, with the one libSQL exception of "Query options"; a URL it builds itself (for example from the setup wizard fields) is percent-encoded per RFC 3986. In a Docker Compose file a `$` in the value must be written `$$` (Compose's own rule) |
 | **Password only** | A cache URL may carry only a password: `valkey://:{password}@host:6379/0` (empty user name), or `valkey://{password}@host:6379/0` (no colon: the whole userinfo is the password) |
 | **Query options** | Driver options in the query (`sslmode`, `database`, `encrypt`, `tls`, ...) are read and passed to the driver; the TLS ones are mapped as in "TLS" below. An option in the URL wins over the matching separate field. Exception, libSQL: its driver accepts NO query option in the URL (it refuses `tls`, the token names and every parameter it does not know), so a libSQL URL is used without a query: a token in it (`authToken`, `auth_token`, `jwt`) is moved to the `token` key ("libSQL token in a URL"), and any other parameter is removed from the saved URL with one warning that names it |
 | **Credentials** | A URL that carries a password or a token (in the userinfo, or as a `password`, `pwd`, `token` or `authToken` query value), or a native string with a `Password`/`password` key, is a secret: it lives in `secrets.yml` under the same key (`db.url`, `db.cache.url`) and the server moves it there from `server.yml` or a drop-in at the next start ("Secrets File"). A URL with no credential (`valkey://cache:6379`) stays in `server.yml` |
 | **Never shown** | Logs, `--maintenance config show` output and error messages show only the redacted form `scheme://user:********@host:port/name?authToken=********` (a native string: its `Password=********`/`password=********`). The full URL is never logged, never returned by an API and never part of a health response (PART 11) |
-| **Backup** | A backup holds the URL (and so its credential) through `secrets.yml` and `server.yml`, and the TLS files named by the six file keys, even without `--include-ssl` (PART 22 → "Backup Contents"). The seeded connection is saved at first run, so it is part of every later backup |
+| **Backup** | A backup holds the URL (and so its credential) through `secrets.yml` and `server.yml`, and the TLS files named by the six file keys, even without `--include-ssl` (PART 21 → "Backup Contents"). The seeded connection is saved at first run, so it is part of every later backup |
 | **References** | `${NAME}` and `${NAME:-default}` inside any string value are replaced from the environment after the files are merged and are never written back. `url: ${DATABASE_URL}` therefore keeps the URL tied to the environment on every start, which `DATABASE_URL` alone does not do (it is init-only, read on the first run only). An unset name without a default becomes an empty string. A reference is read at every load, so it keeps a value tied to the environment |
 
 **Accepted forms** (placeholders in braces; replace them with the real values, typed as they are):
@@ -10537,7 +10542,6 @@ func FromEnv() {
 | Dependencies | None at runtime |
 | Build | **CGO_ENABLED=0** |
 | Libraries | Pure Go only (no CGO) |
-| One exception | The optional `gui` build of the client ("GUI build separation"): an extra artifact that depends on the system loader, never one of the required binaries |
 
 ## Default Behavior
 
@@ -10620,6 +10624,7 @@ data:
 │   ├── {id}.txt                  # one file per source (the built-in source is firehol_level1)
 │   └── {id}.last_updated         # one per source: the time of THAT source's last successful update
 ├── cve/
+│   ├── feeds/                    # verified NVD feed files; a failed run resumes from them
 │   ├── nvd.json
 │   └── .last_updated
 └── trivy/
@@ -10772,7 +10777,7 @@ func (e *DisplayEnv) autoDetectDisplayMode() DisplayMode {
     if e.TerminalType == "dumb" {
         return DisplayModeCLI
     }
-    // The environment allows a GUI: a client built without GUI support maps this result (PART 33 "Display Environment Detection (CLI-Specific)")
+    // The environment allows a GUI: a client built without GUI support maps this result (PART 32 "Display Environment Detection (CLI-Specific)")
     if e.HasDisplay && !e.IsSSH && !e.IsMosh {
         return DisplayModeGUI
     }
@@ -11528,7 +11533,7 @@ terminal:
   emoji: false
 ```
 
-**Note:** For disabling ANSI color and terminal-control sequences, use `NO_COLOR` or `TERM=dumb`; only `--color=on` may restore color under `TERM=dumb`, and nothing restores it under `NO_COLOR`. See PART 7 "TERM=dumb Handling".
+**Note:** For disabling ANSI color and terminal-control sequences, use `NO_COLOR` or `TERM=dumb`; only `--color=on` may restore color under `TERM=dumb`, and nothing restores it under `NO_COLOR`. See PART 8 "NO_COLOR Support".
 
 **Testing:**
 ```bash
@@ -11759,7 +11764,7 @@ PHASE 4: Handle update commands (NO startup)
 
 PHASE 5: Server startup (actual server start)
 ─────────────────────────────────────────────
-0. Reset check, only when the build has `AppReset` set from `SPEC.md`, before anything creates or changes state, in the order of "No Migrations" (paths, read the
+0. Instance lock ("No Migrations", step 1), on every start; then the reset check, only when the build has `AppReset` or a reset floor set from `SPEC.md`, before anything creates or changes state, in the order of "No Migrations" (paths, read the
    configuration, connect, read the records, drop tables, wipe directories); startup then continues as normal
 6. Determine run context:
    ├─ Root vs user (UID == 0?)
@@ -11788,7 +11793,7 @@ PHASE 5: Server startup (actual server start)
       The account's home directory is `{data_dir}`, and the account is created WITHOUT creating that directory (`useradd --no-create-home`, `pw useradd` without `-m`): step 8b creates every directory and step 8c chowns it, so the order account, directories, ownership never depends on a home directory that exists already.
    b. Create ALL directories, files and service definitions that are missing (while still root, every start):
       ├─ {config_dir}/ and subdirs (ssl/, ssl/letsencrypt/, tor/)
-      ├─ {data_dir}/ and subdirs (db/, security/, security/geoip/, security/blocklists/, security/cve/, security/trivy/, update/, tor/, tor/site/)
+      ├─ {data_dir}/ and subdirs (db/, security/, security/geoip/, security/blocklists/, security/cve/, security/cve/feeds/, security/trivy/, update/, tor/, tor/site/)
       ├─ {cache_dir}/ and {cache_dir}/tmp/ (the temporary directory of the backup and of every scheduled task)
       ├─ {log_dir}/
       ├─ {backup_dir}/ (a failure to create it is not a startup failure; step 8j reports it)
@@ -13006,7 +13011,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(target_type, target_id)
 -- ----------------------------------------------------------------------------
 -- Scheduler (background task tracking)
 -- ----------------------------------------------------------------------------
--- SQLite names; in a remote database the same tables are srv_scheduler_tasks and srv_scheduler_history (PART 10 "Table names")
+-- SQLite names; in a remote database the same tables are srv_scheduler_tasks and srv_scheduler_history (PART 5 "Table names")
 CREATE TABLE IF NOT EXISTS scheduler_tasks (
     -- Task name: "backup_daily", "backup_hourly", "geoip_update", "cleanup"
     id          TEXT PRIMARY KEY,
@@ -14466,7 +14471,7 @@ The resolved client IP feeds access logs, rate limiting, blocklists, and GeoIP �
 
 ### Client IP Normalization & IPv6
 
-**Every client IP is a full, normalized address. IPv4 and IPv6 are both first-class, and IPv6 is NEVER truncated to a prefix (no `/64` grouping) for rate limiting, bans, counters, logs or audit entries.**
+**Every client IP is a full, normalized address. IPv4 and IPv6 are both first-class, and IPv6 is NEVER truncated to a prefix (no `/64` grouping) for rate limiting, bans, counters or logs, or in an audit entry where one carries an address ("Client Addresses").**
 
 | Step | Rule |
 |------|------|
@@ -14487,7 +14492,7 @@ The resolved client IP feeds access logs, rate limiting, blocklists, and GeoIP �
 | Bans, blocks, abuse counters | The same normalized address. An IPv6 ban matches that one address |
 | Allow/deny lists, blocklists, `trusted_proxies` | A single address or a CIDR. A bare IPv6 is `/128` and a bare IPv4 is `/32`, matched against the normalized address. Prefix rules are an operator's explicit choice in the list, never an automatic grouping |
 | GeoIP / ASN lookup | The normalized address (an IPv4-mapped address is already unmapped) |
-| Access and audit logs | The canonical string, full address, never masked or truncated |
+| Access logs, and audit entries that carry an address ("Client Addresses") | The canonical string, full address, never masked or truncated |
 
 **Expiry rule:** every limiter uses one shared retention horizon equal to `max(48 hours, twice the longest configured rate-limit window)`. Since configured windows are capped at 24 hours, this horizon is at least 48 hours and covers the weighted current and previous windows. Rows of every endpoint class share that one horizon, so persisted rows are deleted only when `window_start + shared_retention_horizon <= now`; there is no class-specific expiry. A config reduction retains old rows until their original shared retention horizon expires.
 
@@ -15106,7 +15111,7 @@ func logError(ctx context.Context, err *AppError) {
 | 5 | 8s | 15s |
 | Max | 30s | - |
 
-**Retry scope.** Only idempotent operations are retried automatically (`GET`, `HEAD`, `PUT`, `DELETE`, and any call that carries an idempotency key the receiver honors, such as a webhook delivery id). A non-idempotent `POST` (an email send, a notification delivery without a delivery id) is retried only when the request provably never reached the peer (DNS failure, connection refused, TLS failure before the request is written); a timeout or reset after the request was sent is never retried blindly, because the effect may already have happened. **One retry set everywhere.** A failure is retried only when it is a network error (DNS failure, connection refused or reset before a response, TLS failure, timeout) or the HTTP status `408`, `429`, `502`, `503` or `504`; every other status is final (no other 4xx, no `500`, no `501`). Client and server alike make 3 retries (at most 4 attempts) from a 1 second base; both are fixed values, not keys. The wait before retry n is the base times 2^(n-1), capped at 30 seconds, with jitter (a random wait between half and the full computed value). A `Retry-After` header (seconds or an HTTP date) replaces the computed wait; a wait that would pass the context deadline ends the call at once with the last error. The retry helper never parses error text: the caller returns an error type that carries the status and the parsed `Retry-After` (`HTTPStatusError{Status, RetryAfter}` found with `errors.As` in Go; the `is_retryable` and `retry_after` methods of the `IsRetryable` trait in Rust). The webhook failure rules below keep their own longer schedule over this set plus every `5xx`.
+**Retry scope.** Only idempotent operations are retried automatically (`GET`, `HEAD`, `PUT`, `DELETE`, and any call that carries an idempotency key the receiver honors, such as a webhook delivery id). A non-idempotent `POST` (an email send, a notification delivery without a delivery id) is retried only when the request provably never reached the peer (DNS failure, connection refused, TLS failure before the request is written); a timeout or reset after the request was sent is never retried blindly, because the effect may already have happened. **One retry set everywhere.** A failure is retried only when it is a network error (DNS failure, connection refused or reset before a response, TLS failure, timeout) or the HTTP status `408`, `429`, `502`, `503` or `504`; every other status is final (no other 4xx, no `500`, no `501`). This set governs the retries inside one call; a scheduled task that runs again after a failure is a new call under the task's own policy ("Retry Policy"). Client and server alike make 3 retries (at most 4 attempts) from a 1 second base; both are fixed values, not keys. The wait before retry n is the base times 2^(n-1), capped at 30 seconds, with jitter (a random wait between half and the full computed value). A `Retry-After` header (seconds or an HTTP date) replaces the computed wait; a wait that would pass the context deadline ends the call at once with the last error. The retry helper never parses error text: the caller returns an error type that carries the status and the parsed `Retry-After` (`HTTPStatusError{Status, RetryAfter}` found with `errors.As` in Go; the `is_retryable` and `retry_after` methods of the `IsRetryable` trait in Rust). The webhook failure rules below keep their own longer schedule over this set plus every `5xx`.
 
 ```go
 // HTTPStatusError is returned by an HTTP caller so the helper sees the status and Retry-After
@@ -15395,7 +15400,7 @@ Table names and their stores are listed in **Full Database Schema Summary** (PAR
 
 ### Schema Updates (Idempotent Approach)
 
-**No migration files. No schema version tracking. All schema changes are idempotent and run on every startup.**
+**The schema step needs no migration files and no schema version tracking: all schema changes are idempotent and run on every startup.** The `spec_version` record of "No Migrations" is not schema version tracking: it is the specification version of the install, and it is still written to `server.yml` and `server_state`.
 
 ```go
 // EnsureSchema runs on startup: three phases, always in this order, each idempotent
@@ -17473,6 +17478,8 @@ metric:
 
 ## Audit Log Events
 
+**`IP` and `user agent` in the Logged Data columns.** `IP` is the address the request came from: it stays in the access log, the security log and the session record and is never written to the audit entry, except where the address is what was acted on (it is the event's target) and while `pci_dss` is enabled ("Client Addresses" below). `user agent` is written only while `logging.audit_log.include_user_agent` is on.
+
 ### Configuration Events
 
 | Event | Description | Logged Data |
@@ -18259,13 +18266,13 @@ func validateConfig(cfg *Config) {
 server:
   # Default: serve from root (auto-detects from reverse proxy)
   base_path: /
-  # baseurl: /myproject   # Serve from /myproject/*
-  # baseurl: /api/v2      # Serve from /api/v2/*
+  # base_path: /myproject   # Serve from /myproject/*
+  # base_path: /api/v2      # Serve from /api/v2/*
 ```
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| `baseurl` | URL path prefix for all routes | `/` (auto-detect) |
+| `server.base_path` | URL path prefix for all routes | `/` (auto-detect) |
 
 **Use cases:**
 - `/` - Standard deployment (default)
@@ -18704,7 +18711,7 @@ contact:
 
 | Transport | Format expected | Server adapts to |
 |-----------|------------------|-------------------|
-| `telegram` | Bot HTTP API URL with `chat_id` query param | `POST {url}&text={urlencoded message}` |
+| `telegram` | Bot HTTP API URL with `chat_id` query param | `POST {url without its query}` with the JSON body `{"chat_id": "{chat_id}", "text": "{message}"}`, so the message is inside the signed bytes |
 | `discord` | Webhook URL | `POST {url}` body `{"content": "<message>", "username": "{app_name}"}` |
 | `slack` | Incoming Webhook URL | `POST {url}` body `{"text": "<message>"}` |
 | `mattermost` | Incoming Webhook URL | Slack-compatible body |
@@ -25169,7 +25176,7 @@ The `.btn-sm`, `.btn-lg`, `.btn-xl` sizes, the busy state and the print and forc
 - Theme cycling and language choice: a form POST sets the cookie and the server renders the class. JavaScript never writes the cookie or `localStorage` and never reads `matchMedia`; its only part is the optional in-place enhancement of that same POST, which also recomputes the next mode from the live class (the "Theme switch without a reload" row).
 - Loading translations: strings reach the page rendered, or as `data-*` attributes of the element that needs them.
 - Building markup with `innerHTML`, template literals or string concatenation: render on the server, or clone a `<template>` element and set `textContent`.
-- Client-side routing, polling a page that the server can render, and `localStorage` as the source of truth for anything the server already knows are prohibited. A declared feature that updates live (for example, chat or a job log) uses server pushes over EventSource or its documented WebSocket and falls back to the server-rendered page with a manual refresh action; it never uses `<meta http-equiv="refresh">`. Only two pages refresh on a timer: the Logs page while its auto-refresh link is on (PART 17; a meta refresh the same link stops) and `/server/healthz`, where its accessible, pausable 30-second refresh is defined by PART 15 → "Refresh contract", and without JavaScript it exposes the manual `Refresh` link. The service-worker update check is the other allowed timer; it revalidates `/sw.js` and does not fetch or render page data.
+- Client-side routing, polling a page that the server can render, and `localStorage` as the source of truth for anything the server already knows are prohibited. A declared feature that updates live (for example, chat or a job log) uses server pushes over EventSource or its documented WebSocket and falls back to the server-rendered page with a manual refresh action; it never uses `<meta http-equiv="refresh">`. Only two pages refresh on a timer: the Logs page while its auto-refresh link is on (PART 17; a meta refresh the same link stops) and `/server/healthz`, where its accessible, pausable 30-second refresh is defined by PART 13 → "Refresh contract", and without JavaScript it exposes the manual `Refresh` link. The service-worker update check is the other allowed timer; it revalidates `/sw.js` and does not fetch or render page data.
 - Form validation that HTML does (`required`, `pattern`, `min`, `max`, `type`, `:user-invalid`), accordions (`<details name>`), tabs (`:target`), tooltips and menus (`popover`, `:focus-within`), sticky and scroll effects (`position: sticky`, `scroll-snap`), counters (`counter-reset`), smooth scrolling, dark mode (`prefers-color-scheme`, `light-dark()`), parent styling from a child state (`:has()`).
 
 **Budget.** The shared features above total at most 600 lines; the whole `app.js` is at most 1,500 non-blank, non-comment lines. The lint counts them and fails above that. Each scoped file has its own budget of at most 300 non-blank, non-comment lines ("Scoped JavaScript files"). Over a budget means a feature on the "Never" list is in the file: move it, do not raise the number. The "Never in JavaScript" list applies to every JavaScript file of the project, scoped files included.
@@ -28893,7 +28900,7 @@ func RecoverMiddleware(next http.Handler) http.Handler {
 // themed error.tmpl itself fails to render, or a panic is recovered here.
 // It MUST NOT depend on the template engine, theme system, or any state
 // that could itself panic or fail — plain strings only.
-// It is the ONE page exempt from the shared page shell and chrome (PART 16 "Same chrome everywhere"):
+// It is the ONE page exempt from the shared page shell and chrome (PART 16 "Page Shell, Hubs and Uniformity"):
 // a constant with no header, footer, consent banner or theme, and no translation lookup (its text is fixed English, `http.StatusText` and "Home", because it runs when the template and i18n machinery itself failed), used only when the themed page cannot be
 // rendered. It is still valid HTML: a doctype, a title, one main and one h1, and a link home.
 func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
@@ -30173,7 +30180,7 @@ seo:
 | **Defaults** | No branding key set means the built-in defaults (the title is `{project_name}`); the first run seeds only `APPLICATION_NAME` and `APPLICATION_TAGLINE` when they are set (init-only) |
 | **Writes** | Only the operator writes these keys (API projects have no admin panel); the file watcher applies a change |
 | **Images** | `logo`, `favicon` and `seo.opengraph.image` take an `https://` URL, a `data:` URI or a file name in `{data_dir}/assets/` ("Image Files"); empty means the embedded default |
-| **SEO tags** | `{canonical_url}` is `seo.canonical_url` (when set) plus the request path, otherwise the request origin plus the path; sitemap, feeds and `robots.txt` always use `BuildURL(r, path)`. `seo.noindex: true` forces `{robots}` to `noindex,nofollow` on every route and adds `X-Robots-Tag: noindex, nofollow`. `opengraph.enabled: false` or `twitter.enabled: false` omits that whole tag group. `meta_tags` names are limited to `[a-z0-9:_.-]`, contents are HTML-escaped, and a name this specification already generates (`description`, `keywords`, `author`, `robots`, `viewport`) is ignored. `title_separator` is at most 8 characters. An invalid value is ignored and the next lower layer applies (PART 5 → "Invalid → default") |
+| **SEO tags** | `{canonical_url}` is `seo.canonical_url` (when set) plus the request path, otherwise the request origin plus the path; sitemap, feeds and `robots.txt` always use `BuildURL(r, path)`. `seo.noindex: true` forces `{robots}` to `noindex,nofollow` on every route and adds `X-Robots-Tag: noindex, nofollow`. `opengraph.enabled: false` or `twitter.enabled: false` omits that whole tag group. `meta_tags` names are limited to `[a-z0-9:_.-]`, contents are HTML-escaped, and a name this specification already generates (`description`, `keywords`, `author`, `robots`, `viewport`) is ignored. `title_separator` is at most 8 characters. An invalid value is ignored and the next lower layer applies (PART 12 → "Invalid → default") |
 | **Accent** | `branding.accent` is a 6-digit hex color (`#RRGGBB`), the base of `--color-primary` (links, buttons, focus ring) and of its `--color-primary-bg` tint. No single color reaches 4.5:1 against both a dark and a light background, so the server derives one color per theme: the base itself when it already reaches 4.5:1 against that theme's `--color-bg` (`#282a36` dark, `#ffffff` light), otherwise the same hue and saturation with the lightness moved (up on dark, down on light) in 1% steps until it does. `--color-primary-bg` is that color at 15% alpha (dark) or 12% (light). A value that is not valid hex is ignored, the built-in color is used, and one warning names the key. A valid accent causes the server to include its derived variables in `/static/css/runtime.css`, the one generated runtime stylesheet (layer `tokens`, linked right after `common.css`, never inline), with the dark default (`:root`), `html.theme-light` and `html.theme-auto` variables. The file is ALWAYS generated and linked, because it also carries the toast durations (`--toast-duration`, `--toast-duration-warning`); with no valid accent it simply has no accent rules. |
 
 ### Page Content (`branding.content`)
@@ -35668,7 +35675,7 @@ groups:
 
 **Remote restore and mismatched key material.** A restore into a remote database compares the archive's `installation_secret` and PGP fingerprint with the live remote rows. A remote database with no `app_secrets` rows has nothing to differ from and is seeded from the archive (next paragraph). When they differ, the archive's secrets and `pgp.*` files are NOT installed (the live remote key material stays authoritative, because other nodes use it), the restore logs one `restore.key_material_kept` WARN naming the mismatch, and reports encrypted under the archived key stay unreadable unless the operator imports that key explicitly (`--maintenance pgp import`).
 
-**Remote database (libSQL/Turso, PostgreSQL, MySQL/MariaDB or MSSQL: every remote driver):** the remote database itself is never part of a backup (its `app_secrets` rows are the one exception, exported as `app_secrets.json`), and that is neither an error nor a warning (a remote database is backed up by its own provider; the backup writes one `info` line naming the driver and records it as the manifest field `source_driver`). On restore with a remote driver configured there is no `server.db` to restore: the archive's `app_secrets.json` is applied to the remote database ONLY when its `app_secrets` rows are absent (a new setup generates them exactly as at first start), and a remote database that already holds data is left untouched. An archive taken with the SQLite driver (manifest `source_driver` is `sqlite`; an older archive without the field counts as SQLite exactly when its `contents` list `server.db`) seeds an empty remote database from its `server.db`, exactly as a new setup initializes it.
+**Remote database (libSQL/Turso, PostgreSQL, MySQL/MariaDB or MSSQL: every remote driver):** the remote database itself is never part of a backup (its `app_secrets` rows are the one exception, exported as `app_secrets.json`), and that is neither an error nor a warning (a remote database is backed up by its own provider; the backup writes one `info` line naming the driver and records it as the manifest field `source_driver`). On restore with a remote driver configured there is no `server.db` to restore: the archive's `app_secrets.json` is applied to the remote database ONLY when its `app_secrets` rows are absent (a new setup generates them exactly as at first start), and a remote database that already holds data is left untouched. An archive taken with the SQLite driver (manifest `source_driver` is `sqlite`; a manifest without the field is refused as an unsupported archive, "No Migrations") seeds an empty remote database from its `server.db`, exactly as a new setup initializes it.
 
 ### What Is in server.db
 
@@ -37694,7 +37701,7 @@ The generated OpenRC script sets `HOME` to the resolved `{data_dir}` for the ser
 ```sh
 #!/sbin/openrc-run
 # Service identity comes from {internal_name} so config_dir/data_dir paths stay
-# stable across binary renames (see PART 0 → "Why `{internal_name}` exists separately from `{project_name}`").
+# stable across binary renames (see "Why a separate `{internal_name}`").
 
 name="{internal_name}"
 description="{app_name}"
@@ -38008,7 +38015,7 @@ func (ws *windowsService) Execute(args []string, r <-chan svc.ChangeRequest, s c
 
 # PART 25: MAKEFILE
 
-**Six targets (`build`, `test`, `release`, `docker`, `clean`, `help`). DO NOT ADD MORE.** `clean` is a housekeeping target that removes only `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` and builds nothing; `help` lists the targets, builds nothing and is the default goal. There is no `all` target and none is required. A CI job named `lint` (or `secret-scan`, `vuln-scan`) is a job of the CI file and runs its tools directly in the toolchain container: it is not a Makefile target and adds none. A restricted build helper or scanner data that a project's `SPEC.md` requires is built by `make build` (a step of its recipe, output under `$PROJECT_TMP_DIR`), never by a seventh target such as `build-helper`.
+**Seven targets (`build`, `test`, `lint`, `release`, `docker`, `clean`, `help`). DO NOT ADD MORE.** `clean` is a housekeeping target that removes only `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` and builds nothing; `help` lists the targets, builds nothing and is the default goal. There is no `all` target and none is required. A CI job named `lint` (or `secret-scan`, `vuln-scan`) is a job of the CI file and runs its tools directly in the toolchain container: it is not a Makefile target and adds none. A restricted build helper or scanner data that a project's `SPEC.md` requires is built by `make build` (a step of its recipe, output under `$PROJECT_TMP_DIR`), never by a seventh target such as `build-helper`.
 
 ## Targets
 
@@ -38016,6 +38023,7 @@ func (ws *windowsService) Execute(args []string, r <-chan svc.ChangeRequest, s c
 |--------|---------|-----------------|-------------|
 | `build` | Debug binaries, all 8 platforms (symbols kept, no optimization) | `$PROJECT_TMP_DIR/go/bin/` | Active coding, debugging, cross-platform verification |
 | `test` | Lints, vulnerability scan, unit tests with coverage, then the binary checks (start, `--help`, `--version`, CLI) | Coverage report | Before every commit |
+| `lint` | `go vet`, `staticcheck` and the shell lint, with no tests | stdout | While working; `test` runs it too |
 | `release` | Production binaries, all 8 platforms (stripped, optimized), source archive and checksums; never tags or publishes | `$PROJECT_TMP_DIR/go/release/` | Checking the production artifacts locally |
 | `docker` | Build the container image for the local platform (no push: CI/CD publishes) | `$REGISTRY` tags | Container deployment |
 | `clean` | Remove `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` | none | Fresh start |
@@ -38307,7 +38315,7 @@ GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
 # CGO_ENABLED=0 and GOFLAGS=-buildvcs=false are casjaysdev/go:latest defaults; set explicitly for clarity
 
 .DEFAULT_GOAL := help
-.PHONY: build release docker test clean help
+.PHONY: build release docker test lint clean help
 
 # =============================================================================
 # BUILD - Debug binaries for all platforms (via Docker with cached modules)
@@ -38417,6 +38425,13 @@ docker:
 	@echo "Docker build complete: $(REGISTRY):$(VERSION)"
 
 # =============================================================================
+# LINT - Static analysis and format checks in Docker, no tests
+# =============================================================================
+lint:
+	@mkdir -p $(GO_CACHE) $(GO_BUILD)
+	@$(GO_DOCKER) sh -c "go mod download && go vet ./... && staticcheck ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi"
+
+# =============================================================================
 # TEST - Run all tests with coverage enforcement (via Docker)
 # =============================================================================
 test:
@@ -38466,6 +38481,7 @@ help:
 	@echo "Targets:"
 	@echo "  build    Debug binaries for all platforms to $(BINDIR)/"
 	@echo "  test     Lint, vulnerability scan, unit tests, then the binary checks (start, --help, --version, CLI)"
+	@echo "  lint     Static analysis and format checks, no tests"
 	@echo "  release  Production binaries for all platforms, source archive and checksums to $(RELDIR)/"
 	@echo "  docker   Container image for the local platform (no push)"
 	@echo "  clean    Remove $(BINDIR)/ and $(RELDIR)/"
@@ -40194,17 +40210,6 @@ jobs:
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
-      # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 32 "GUI build separation")
-      - name: Build GUI client
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
-
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -40217,13 +40222,6 @@ jobs:
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
-
-      - name: Upload GUI client artifact
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
 
   release:
@@ -40411,17 +40409,6 @@ jobs:
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
-      # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 32 "GUI build separation")
-      - name: Build GUI client
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
-
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -40434,13 +40421,6 @@ jobs:
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
-
-      - name: Upload GUI client artifact
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
 
   release:
@@ -40629,17 +40609,6 @@ jobs:
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
-      # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 32 "GUI build separation")
-      - name: Build GUI client
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
-
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -40652,13 +40621,6 @@ jobs:
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
-
-      - name: Upload GUI client artifact
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
 
   release:
@@ -41369,17 +41331,6 @@ jobs:
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
-      # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 32 "GUI build separation")
-      - name: Build GUI client
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
-
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -41392,13 +41343,6 @@ jobs:
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
-
-      - name: Upload GUI client artifact
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
 
   release:
@@ -41580,17 +41524,6 @@ jobs:
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
-      # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 32 "GUI build separation")
-      - name: Build GUI client
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
-
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -41603,13 +41536,6 @@ jobs:
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
-
-      - name: Upload GUI client artifact
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
 
   release:
@@ -41793,17 +41719,6 @@ jobs:
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
-      # Optional GUI client: a separate, dynamically linked artifact for Linux, macOS and Windows only, never BSD (PART 32 "GUI build separation")
-      - name: Build GUI client
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
-
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -41816,13 +41731,6 @@ jobs:
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
-
-      - name: Upload GUI client artifact
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
 
   release:
@@ -42726,17 +42634,11 @@ build:beta:
     - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-arm64 ./src
     # Build CLI if exists
     - if [ -d "src/client" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-linux-amd64 ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-linux-amd64 ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-linux-arm64 ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-linux-arm64 ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-darwin-amd64 ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-darwin-amd64 ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-darwin-arm64 ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-darwin-arm64 ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-windows-amd64.exe ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-windows-amd64.exe ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-windows-arm64.exe ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-windows-arm64.exe ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-freebsd-amd64 ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-freebsd-arm64 ./src/client; fi
     # Build Agent if exists
@@ -42787,17 +42689,11 @@ build:devel:
     - GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-freebsd-arm64 ./src
     # Build CLI if exists
     - if [ -d "src/client" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-linux-amd64 ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-linux-amd64 ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-linux-arm64 ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-linux-arm64 ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-darwin-amd64 ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-darwin-amd64 ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-darwin-arm64 ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-darwin-arm64 ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-windows-amd64.exe ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-windows-amd64.exe ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-windows-arm64.exe ./src/client; fi
-    - if [ -d "src/client/gui" ]; then GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-gui-windows-arm64.exe ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-freebsd-amd64 ./src/client; fi
     - if [ -d "src/client" ]; then GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o binaries/${PROJECT_NAME}-cli-freebsd-arm64 ./src/client; fi
     # Build Agent if exists
@@ -43692,20 +43588,6 @@ pipeline {
             }
         }
 
-        // Optional GUI client: separate dynamically linked artifact, Linux/macOS/Windows only, never BSD
-        stage('Build GUI client') {
-            when { expression { fileExists('src/client/gui') } }
-            agent { label 'amd64' }
-            steps {
-                sh '''
-                    for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
-                        os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=".exe"
-                        docker run --rm -v ${WORKSPACE}:/app -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} -v ${GO_CACHE}:/usr/local/share/go/pkg/mod -v ${GO_BUILD}:/usr/local/share/go/cache -w /app -e CGO_ENABLED=0 -e GOOS=$os -e GOARCH=$arch casjaysdev/go:latest \
-                            go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-gui-${os}-${arch}${ext} ./src/client
-                    done
-                '''
-            }
-        }
 
         stage('Lint') {
             agent { label 'amd64' }
@@ -44220,7 +44102,7 @@ DOCS_URL = "https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}/tree/main/docs"
 
 Before proceeding, confirm you understand:
 - [ ] Docker uses tini as init, Alpine base
-- [ ] Makefile has exactly 6 targets (build, test, release, docker, clean, help); no `all`
+- [ ] Makefile has exactly 7 targets (build, test, lint, release, docker, clean, help); no `all`
 - [ ] Binary naming: NEVER include -musl suffix
 - [ ] All 8 platform builds required (4 OS x 2 arch)
 - [ ] CLI builds (if src/client/ exists): 8 additional binaries with `-cli` suffix
@@ -51743,7 +51625,7 @@ display:
 |--------------|----------|
 | `auto` (default) | Detect in priority order: GUI if a display is available (and GUI support is built in), else TUI if an interactive terminal, else error |
 | `gui` | Force GUI mode (reports `gui_unavailable` and exits if no display is available or the GUI is not built into the binary — never degrades to TUI) |
-| `tui` | Force TUI mode (reports `tui_unavailable` and exits when there is no interactive terminal or `TERM=dumb`: a dumb terminal cannot draw the TUI and no configuration overrides that, PART 7 "TERM=dumb Handling"; never degrades to CLI output) |
+| `tui` | Force TUI mode (reports `tui_unavailable` and exits when there is no interactive terminal or `TERM=dumb`: a dumb terminal cannot draw the TUI and no configuration overrides that, PART 8 "NO_COLOR Support"; never degrades to CLI output) |
 
 **Why config override exists:**
 - User prefers TUI even when GUI available (power users)
@@ -51868,13 +51750,13 @@ if env.IsAutoDetectDisplayModeGUI() {
 }
 ```
 
-**Detection reports the environment; the binary applies what it was built with.** `DetectDisplayEnv()` returns `DisplayModeGUI` whenever a local display exists, whatever the binary can do. A client built without GUI support (the default: no `gui` build tag, `caps.GUISupported == false`) maps that result before it acts: to `DisplayModeTUI` when an interactive terminal exists and `TERM` is not `dumb`, and otherwise to `DisplayModeHeadless` (a command given still runs as CLI). `display.mode: gui` in such a binary reports `gui_unavailable` and exits, like a missing display, and never degrades to TUI. Only the separate GUI build opens a window ("GUI build separation"). The server and the agent have no GUI mode and never map.
+**Detection reports the environment; the binary applies what it was built with.** `DetectDisplayEnv()` returns `DisplayModeGUI` whenever a local display exists, whatever the binary can do. A binary whose target has no GUI backend (`caps.GUISupported == false`, "Built-in GUI") maps that result before it acts: to `DisplayModeTUI` when an interactive terminal exists and `TERM` is not `dumb`, and otherwise to `DisplayModeHeadless` (a command given still runs as CLI). `display.mode: gui` in such a binary reports `gui_unavailable` and exits, like a missing display, and never degrades to TUI. Only a binary whose IDEA.md declares a GUI and whose target has a GUI backend opens a window ("Built-in GUI"). The server and the agent have no GUI mode and never map.
 
 ### CLI Display Mode Hierarchy
 
 | DisplayMode | Priority | When Auto-Detected | CLI Binary Behavior |
 |-------------|----------|-------------------|---------------------|
-| **DisplayModeGUI** | 1 | Native display, no remote | Launch native GUI (`gogpu/ui`) in the separate `gui` build; the default static client uses the TUI ("GUI build separation") |
+| **DisplayModeGUI** | 1 | Native display, no remote | Launch the built-in GUI; a target without a GUI backend uses the TUI ("Built-in GUI") |
 | **DisplayModeTUI** | 2 | Interactive terminal | Launch bubbletea TUI |
 | **DisplayModeCLI** | 3 | Command provided or piped | Text output with colors |
 | **DisplayModeHeadless** | 4 | No display, no TTY and NO command given | Error with the usage text, exit `2` (the interactive app cannot run); when a command is given, a headless run is DisplayModeCLI and prints plain output |
@@ -51955,7 +51837,7 @@ Why CLI needs a setup wizard:
 | **Accessibility** | Platform a11y support | Every TUI action also exists as a plain CLI command, which is the screen-reader path; the full-screen TUI is not required to work with screen readers (PART 30 → "Screen readers") |
 | **Theming** | Follow system theme | Follow terminal colors |
 
-**What "100% of server functionality" means:** the feature inventory is the CLI command tree (`{project_name}-cli --help`). Every CLI command and subcommand that talks to the server has exactly one view in the TUI, reached from the main menu in the same order as the help output. When the project builds the optional GUI artifact, each such command also has exactly one GUI screen; a project that omits that artifact has no GUI-screen requirement and `gui` mode is unavailable. Machine-only endpoints (the token check, MCP, autodiscover) and server-binary actions (`--service`, `--maintenance`) are not client features in the CLI, the GUI or the TUI. A missing required TUI view or, when GUI is built, GUI screen is a defect, and the test suite lists the applicable views/screens.
+**What "100% of server functionality" means:** the feature inventory is the CLI command tree (`{project_name}-cli --help`). Every CLI command and subcommand that talks to the server has exactly one view in the TUI, reached from the main menu in the same order as the help output. When the project has a GUI, each such command also has exactly one GUI screen; a project without one has no GUI-screen requirement and `gui` mode is unavailable. Machine-only endpoints (the token check, MCP, autodiscover) and server-binary actions (`--service`, `--maintenance`) are not client features in the CLI, the GUI or the TUI. A missing required TUI view or, when GUI is built, GUI screen is a defect, and the test suite lists the applicable views/screens.
 
 **Interaction contract:** every control is reachable with Tab and Shift+Tab, activated with Enter or Space, and dialogs close with Escape; the focused control is always visible; an error opens a modal dialog (TUI: a status line) whose text is the API `message`, which takes focus and returns it to the control that triggered it; an action that changes data on the server shows its result the same way. Where the GUI toolkit has no accessibility API for a control, the CLI commands are the accessible path (the full-screen TUI is not, "Screen readers" in the Accessibility section) and the gap is stated in the README.
 
@@ -52145,7 +52027,7 @@ User double-clicks {project_name}-cli:
 
 **macOS Finder Note:** Raw binaries don't persist when double-clicked from Finder. Users should either:
 1. Run from Terminal: `./projectname-cli`
-2. Use the `.app` bundle (if GUI build is available)
+2. Use the `.app` bundle (when the project has a GUI)
 3. Install via Homebrew and run from Terminal
 
 **Setup Wizard Implementation:**
@@ -52202,18 +52084,18 @@ func EnsureConfigured() error {
 
 | Platform | Toolkit | Notes |
 |----------|---------|-------|
-| **Linux** | `github.com/gogpu/ui` + `github.com/gogpu/gogpu` | Pure Go, zero CGO — `goffi` `dlopen`s `libX11`/`libwayland-client` at runtime, no link-time C dependency; native Wayland, not XWayland compat. The binary still needs the system loader, so it is the separate `gui` build only |
+| **Linux** | `github.com/gogpu/ui`, rendered on the CPU | Fully static: X11 through `jezek/xgb`, Wayland through `go-wayland`; no `gogpu/gogpu`, no `goffi` |
 | **macOS** | `github.com/gogpu/ui` + `github.com/gogpu/gogpu` | Pure Go, no cgo — Metal access via the Objective-C runtime through `goffi` |
 | **Windows** | `github.com/gogpu/ui` + `github.com/gogpu/gogpu` | Pure Go, no cgo — DX12 via `goffi` |
 | **BSD** | none | `gogpu/gogpu`'s windowing layer does not implement BSD yet (stubbed via build tags). Compile GUI support out on `freebsd`/`netbsd`/`openbsd` (`caps.GUISupported == false`); automatic mode falls back to TUI, or CLI if no TTY; a forced `gui` mode fails with `gui_unavailable` |
 
-**GUI build separation (REQUIRED).** `gogpu` loads the platform's graphics libraries through `goffi`, so a binary that contains it depends on the system dynamic loader even with `CGO_ENABLED=0` (built in the Alpine toolchain on Linux, that is the musl loader): it is NOT a static, cross-distribution binary and it would not even start in a Debian test container. The GUI is therefore compiled out of every default build. The default client `{project_name}-cli-{os}-{arch}` (and the server and the TUI) is built WITHOUT the `gui` build tag: fully static, runs on every distribution, and `caps.GUISupported` is `false`, so automatic mode resolves to the TUI; an explicitly forced `display.mode: gui` still fails with `gui_unavailable` and never degrades. The GUI is a separate, OPTIONAL artifact `{project_name}-cli-gui-{os}-{arch}`, built with `-tags gui` for Linux, macOS and Windows only; it is documented as dynamically linked (on Linux it needs the loader of the toolchain that built it) and desktop-only, and the update flow of the static client never replaces it.
+**Built-in GUI (REQUIRED).** When IDEA.md declares a GUI it is compiled into `{project_name}-cli`: one binary per target, no separate GUI file, and the display auto-detect rule picks GUI, TUI or CLI at run time. No GUI build tag exists. On Linux the binary stays fully static with `CGO_ENABLED=0`: the GUI speaks X11 (`github.com/jezek/xgb`) and Wayland (`github.com/rajveermalviya/go-wayland`) from Go, draws the `gogpu/ui` widgets on the CPU (its offscreen renderer on `gogpu/gg`) and loads no shared library; the Linux files never import `gogpu/gogpu` or `goffi`, and a check fails when `go list -deps` for Linux names `goffi`. Windows and macOS use the `gogpu/gogpu` window layer over the OS libraries, behind `//go:build windows || darwin`. BSD has no GUI backend yet. A static X11 window with `gogpu/ui` widgets was verified on 2026-12-31.
 
-**One toolkit, one implementation, every platform GUI is supported on.** `gogpu/ui` (+ `gogpu/gogpu` for windowing) is cross-platform in a single codebase for Linux/macOS/Windows — there is no per-OS launcher file and no `runtime.GOOS` dispatch. `gioui.org` (Gio) and `fyne.io/fyne/v2` are **NOT compliant** — both require cgo on Linux (Gio's own install docs list `libwayland-dev`/`libx11-dev`/`libxkbcommon-x11-dev`/etc.; Fyne is built on `go-gl`/`glfw`) and are therefore banned project-wide, not just discouraged.
+**One toolkit and one widget tree on every supported platform.** `gogpu/ui` is written once; only the window backend differs, chosen by build constraint: the pure backend on Linux, `gogpu/gogpu` on macOS and Windows. `gioui.org` (Gio) and `fyne.io/fyne/v2` are **NOT compliant** — both require cgo on Linux (Gio's own install docs list `libwayland-dev`/`libx11-dev`/`libxkbcommon-x11-dev`/etc.; Fyne is built on `go-gl`/`glfw`) and are therefore banned project-wide, not just discouraged.
 
 ```go
 // src/client/gui/gui.go
-//go:build gui
+//go:build windows || darwin
 
 package gui
 
@@ -52231,19 +52113,14 @@ import (
     "github.com/gogpu/ui/widget"
 )
 
-// GUI is conditionally compiled
-// Build with: go build -tags gui
+// Built for Windows and macOS only; the Linux backend is separate ("Built-in GUI")
 
 func IsGUIAvailable() bool {
     env := display.DetectDisplayEnv()
     return env.HasDisplay && !env.IsSSH && !env.IsMosh
 }
 
-// LaunchGUI opens the gogpu/ui window. gogpu/ui is pure Go, zero CGO (via
-// goffi's runtime dlopen) and cross-platform — the same code runs
-// unmodified on Linux (X11/Wayland), macOS, and Windows. BSD has no
-// backend yet, so IsGUIAvailable/caps.GUISupported must already be false
-// there and this function must never be reached on freebsd/netbsd/openbsd.
+// LaunchGUI opens the gogpu/ui window through gogpu/gogpu; the Linux file presents the same widget tree through its own backend ("Built-in GUI")
 func LaunchGUI(config *Config) error {
     gogpuApp := gogpu.NewApp(gogpu.DefaultConfig().
         WithTitle("{PROJECT_NAME} CLI").
@@ -53161,6 +53038,7 @@ func resolveYamlExtension(path string) string {
 | `server.api_version` | `v1` | - | - | API version prefix; must match the server |
 | `server.timeout` | `30s` | - | `{PROJECT_NAME}_SERVER_TIMEOUT` | Connect and answer wait of an ordinary call; a transfer uses the stall timeout ("Timeouts Follow the Request's Class") |
 | `auth.token` | `""` | `--token` | `{PROJECT_NAME}_TOKEN`, `TOKEN` | API token; the flag saves it only under "Token validity and replacement" ("Authentication"), and an environment token is never saved |
+| `app.spec_version` | `""` | - | - | The version record of this component's own data ("No Migrations"); written by the program, never by hand |
 | `auth.token_file` | `""` | `--token-file` | - | File holding the token; a relative path resolves under `{config_dir}` |
 | `output.format` | `table` | `--format` | `{PROJECT_NAME}_OUTPUT_FORMAT` | `table`, `json` or `plain` |
 | `terminal.color` | `auto` | `--color` | `{PROJECT_NAME}_OUTPUT_COLOR` | `auto`, or any truthy or falsey value |
@@ -54760,7 +54638,7 @@ Is your target user comfortable in a terminal?
 2. `## Project variables` — `key: value` lines that provide the canonical values AI.md resolves for `project_name`, `project_org`, `internal_name`, etc.
 3. `## Business logic` — the seven required subsections (scope and non-goals, roles, data model and sensitivity, trust boundaries, threat model, security decisions, API routes): WHAT, not HOW
 
-**See PART 0 → "IDEA.md Required Layout" for the authoritative rules: variable-key naming, the stable `internal_name` rule, the missing-value setup flow, and the migration procedure for legacy free-form IDEA.md files.**
+**See "IDEA.md Required Layout" for the authoritative rules: variable-key naming, the stable `internal_name` rule, the missing-value setup flow, and the migration procedure for legacy free-form IDEA.md files.**
 
 ---
 
@@ -54843,7 +54721,7 @@ maintainer_email: {maintainer_email — or empty; used only if set}
 
 - Routes appear only under `### API routes` (API routes) and `### Page routes` (server-rendered pages and form actions), and only the routes the project defines beyond the template's own (AI.md PART 14 defines the template routes); everywhere else describe the behavior ("Get random joke"), not the path.
 - The data model is described in words (entities, fields, sensitivity and product ownership), never as DDL or schema code. Physical table names, table ownership and placement in `users.db`/`server.db`, SQL schemas, and migrations are implementation contracts documented in `SPEC.md`; `IDEA.md` never specifies them. If a project needs a placement exception, its SPEC.md identifies the owning entity, user-owned or project-wide scope, database file/prefix, and export, deletion and backup boundary; otherwise PART 10 rules determine placement.
-- The examples below are condensed: they omit some of the required `## Business logic` subsections for brevity, and a real IDEA.md MUST contain all seven (PART 0 → "IDEA.md Required Layout").
+- The examples below are condensed: they omit some of the required `## Business logic` subsections for brevity, and a real IDEA.md MUST contain all seven ("IDEA.md Required Layout").
 - No implementation details — describe behavior, not algorithms or libraries. AI.md PARTS 0–32 define HOW.
 - Cross-reference AI.md PARTs by number for any pattern that already exists there (database → PART 10, security → PART 11, scheduler → PART 18, etc.).
 
@@ -55325,7 +55203,7 @@ make docker
 - [ ] SQLite default for local
 - [ ] libsql/Turso for remote
 - [ ] CREATE TABLE IF NOT EXISTS pattern
-- [ ] Idempotent schema step on startup; no migrations
+- [ ] Idempotent schema step on startup; no migration steps
 - [ ] No manual schema creation required
 - [ ] Connection pooling configured
 - [ ] Prepared statements used (no SQL injection)
@@ -55401,7 +55279,7 @@ make docker
 - [ ] Redirect HTTP to HTTPS option
 
 **PART 16: Web Frontend**
-- [ ] JavaScript is `static/js/app.js` plus declared scoped files only; live-updating features use EventSource or their documented WebSocket instead of polling. The only timed page refreshes are the Logs page's own auto-refresh (PART 17) and `/server/healthz` under PART 15 → "Refresh contract"; without JavaScript it has a manual `Refresh` link. The service-worker update check only revalidates `/sw.js`.
+- [ ] JavaScript is `static/js/app.js` plus declared scoped files only; live-updating features use EventSource or their documented WebSocket instead of polling. The only timed page refreshes are the Logs page's own auto-refresh (PART 17) and `/server/healthz` under PART 13 → "Refresh contract"; without JavaScript it has a manual `Refresh` link. The service-worker update check only revalidates `/sw.js`.
 - [ ] Labels and tile captions are at least `min(8rem, 100%)` wide and never break inside a word
 - [ ] On Tor and I2P hosts an external clearnet link in an operator body renders as plain text; relative and same-overlay links stay links
 - [ ] Homepage at `/`
@@ -55568,7 +55446,7 @@ make docker
   - [ ] docs/development.md
   - [ ] docs/translating.md
 - [ ] The documentation builds: `mkdocs build` passes locally, Read the Docs builds when its project exists, and `docs.yml` builds on GitHub; with no docs host configured `docs host not configured` is reported as an owner follow-up
-- [ ] Documentation badge in README.md links to the docs host that answers, else to the repository's `docs/`; omitted only for a private repository with no docs host (PART 29, "Docs Badge - Avoid unknown")
+- [ ] Documentation badge in README.md links to the docs host that answers, else to the repository's `docs/`; omitted only for a private repository with no docs host (PART 1, "Docs Badge - Avoid unknown")
 
 **PART 30: I18N & A11Y**
 - [ ] Internationalization framework (if applicable)
@@ -55643,10 +55521,10 @@ make docker
 
 ## NO MIGRATIONS, RESET & DATABASE CHECKLIST
 
-- [ ] No migration code exists: no migration files, tools, conversions, backfills or legacy key handling ("No Migrations")
+- [ ] The migration list and its runner exist, with a fixture test, and the list is empty: no migration step, conversion, backfill or legacy key handling ("No Migrations")
 - [ ] Every table is written in its final form; no `ADD COLUMN` older than the reset cutoff
 - [ ] The version is recorded at first run as `spec_version`
-- [ ] The reset exists only when `SPEC.md` sets `app_reset` truthy; `AppReset` and `AppResetCutoff` are build-time constants and a test fails when they disagree with `SPEC.md`
+- [ ] The reset exists only when `SPEC.md` sets `app_reset` truthy or a `reset_floor`; `AppReset`, `AppResetCutoff` and `AppResetFloor` are build-time constants and a test fails when they disagree with `SPEC.md`; an install older than the floor is reset with `app_reset` off
 - [ ] Step 0 runs in the written order: paths, read configuration, connect, compare records, reset the database, wipe directories, continue; nothing is wiped when the database reset fails
 - [ ] After a wipe the connection settings, `ssl/`, `tor/`, `i2p/` and the audit log remain; README and docs warn that the reset is destructive
 - [ ] After a newer reset cutoff the generated Markdown was regenerated, `IDEA.md` updated and `SPEC.md` checked
@@ -56407,7 +56285,7 @@ After each significant change:
 **If project has existing database:**
 
 1. Write every table in its final form in `CREATE TABLE IF NOT EXISTS` (PART 10, "Schema Updates")
-2. Delete the `migration/` directory, migration tools, SQL migration files, version tracking and data conversions
+2. Delete the existing migration files, tools, schema version tracking (`spec_version` stays, "No Migrations") and data conversions; the empty list and its runner replace them
 3. An existing install is not converted: its databases are recreated ("No Migrations")
 4. Test the schema step on an empty database, twice, so the second run changes nothing
 
@@ -56481,7 +56359,7 @@ Before starting integration:
 - [ ] Replace config.json handling with server.yml
 - [ ] Add environment variable support
 - [ ] Add CLI flag overrides
-- [ ] Delete existing migration code
+- [ ] Delete existing migration steps and files; add the empty list and its runner
 
 ### API
 - [ ] Add Swagger/OpenAPI support (NEW)

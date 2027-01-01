@@ -343,12 +343,14 @@ func writeCandidate(outDir, addr string, pub ed25519.PublicKey, priv ed25519.Pri
 		return fmt.Errorf("create candidate staging dir: %w", err)
 	}
 	if err := WriteKeySet(tmp, pub, priv); err != nil {
-		os.RemoveAll(tmp) //nolint:errcheck
+		//nolint:errcheck
+		os.RemoveAll(tmp)
 		return err
 	}
 	dst := filepath.Join(outDir, addr)
 	if err := os.Rename(tmp, dst); err != nil {
-		os.RemoveAll(tmp) //nolint:errcheck
+		//nolint:errcheck
+		os.RemoveAll(tmp)
 		return fmt.Errorf("publish candidate %s: %w", addr, err)
 	}
 	return nil

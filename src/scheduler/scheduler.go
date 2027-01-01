@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -65,20 +66,24 @@ type Task struct {
 
 // Scheduler evaluates configured schedules with the standard library ticker.
 type Scheduler struct {
-	tasks         map[string]*Task
-	nextRuns      map[string]time.Time
-	lastRuns      map[string]time.Time
-	dbMu          sync.RWMutex
-	db            *dbstore.Store
-	nodeID        string
-	timezone      *time.Location
-	CatchUpWindow time.Duration
-	mu            sync.RWMutex
-	running       bool
-	lastHeartbeat time.Time
-	stopCh        chan struct{}
-	loopDone      chan struct{}
-	taskWG        sync.WaitGroup
+	tasks           map[string]*Task
+	nextRuns        map[string]time.Time
+	lastRuns        map[string]time.Time
+	dbMu            sync.RWMutex
+	db              *dbstore.Store
+	nodeID          string
+	timezone        *time.Location
+	CatchUpWindow   time.Duration
+	mu              sync.RWMutex
+	resultMu        sync.Mutex
+	running         bool
+	lastHeartbeat   time.Time
+	stopCh          chan struct{}
+	loopDone        chan struct{}
+	taskContext     context.Context
+	cancelTasks     context.CancelFunc
+	taskGracePeriod time.Duration
+	taskWG          sync.WaitGroup
 	// OnFailure, if set, is invoked after a task run fails (after the
 	// history/state update). Kept as a caller-supplied hook rather than a
 	// direct dependency so the scheduler package stays decoupled from the
@@ -121,13 +126,14 @@ func NewScheduler(db *dbstore.Store, cfg SchedulerRunConfig) (*Scheduler, error)
 	}
 
 	return &Scheduler{
-		tasks:         make(map[string]*Task),
-		nextRuns:      make(map[string]time.Time),
-		lastRuns:      make(map[string]time.Time),
-		db:            db,
-		nodeID:        schedulerNodeID(),
-		timezone:      loc,
-		CatchUpWindow: catchUp,
+		tasks:           make(map[string]*Task),
+		nextRuns:        make(map[string]time.Time),
+		lastRuns:        make(map[string]time.Time),
+		db:              db,
+		nodeID:          schedulerNodeID(),
+		timezone:        loc,
+		CatchUpWindow:   catchUp,
+		taskGracePeriod: 20 * time.Second,
 	}, nil
 }
 
@@ -532,6 +538,7 @@ func (s *Scheduler) Start() error {
 
 	s.running = true
 	s.lastHeartbeat = time.Now().UTC()
+	s.taskContext, s.cancelTasks = context.WithCancel(context.Background())
 	s.stopCh = make(chan struct{})
 	s.loopDone = make(chan struct{})
 	go s.schedulerLoop(s.stopCh, s.loopDone)
@@ -747,6 +754,7 @@ func (s *Scheduler) Stop() {
 		return
 	}
 	s.running = false
+	cancelTasks := s.cancelTasks
 	s.mu.Unlock()
 
 	close(s.stopCh)
@@ -757,10 +765,31 @@ func (s *Scheduler) Stop() {
 	}
 	done := make(chan struct{})
 	go func() { s.taskWG.Wait(); close(done) }()
+	gracePeriod := s.taskGracePeriod
+	if gracePeriod <= 0 {
+		gracePeriod = 20 * time.Second
+	}
+	graceExpired := false
 	select {
 	case <-done:
-	case <-time.After(20 * time.Second):
+	case <-time.After(gracePeriod):
+		graceExpired = true
 		log.Printf("Scheduler: task shutdown grace period exceeded; marking running tasks interrupted")
+	}
+	// Serialize cancellation with result persistence. If a result already owns
+	// the lock it finishes first; later results see cancellation and are dropped.
+	s.resultMu.Lock()
+	if cancelTasks != nil {
+		cancelTasks()
+	}
+	s.resultMu.Unlock()
+	if graceExpired {
+		// Give context-aware task wrappers a chance to return before releasing
+		// their database locks as interrupted.
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
 	}
 	s.interruptOwnedTasks()
 	log.Println("Scheduler: Stopped")
@@ -922,8 +951,18 @@ func (s *Scheduler) runTask(task *Task) {
 	}
 	s.mu.RUnlock()
 	task = &activeTask
-	if !s.acquireTaskLock(task) {
+	acquired, contended := s.acquireTaskLock(task)
+	if !acquired {
+		if contended {
+			s.recordSkippedOccurrence(task)
+		}
 		return
+	}
+	s.mu.RLock()
+	parentCtx := s.taskContext
+	s.mu.RUnlock()
+	if parentCtx == nil {
+		parentCtx = context.Background()
 	}
 	startTime := time.Now()
 	log.Printf("DEBUG scheduler task started: %s", task.ID)
@@ -945,19 +984,10 @@ func (s *Scheduler) runTask(task *Task) {
 	if timeout <= 0 {
 		timeout = time.Hour
 	}
-	deadline := startTime.Add(timeout)
-	runCtx, cancelRun := context.WithDeadline(context.Background(), deadline)
-	defer cancelRun()
-	timedOut := false
 	retriesExhausted := false
+	interrupted := false
 	for attempt := 0; ; attempt++ {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			err = fmt.Errorf("task exceeded its %s deadline", timeout)
-			timedOut = true
-			cancelRun()
-			break
-		}
+		runCtx, cancelRun := context.WithTimeout(parentCtx, timeout)
 		result := make(chan error, 1)
 		go func() {
 			var attemptErr error
@@ -973,11 +1003,20 @@ func (s *Scheduler) runTask(task *Task) {
 		select {
 		case err = <-result:
 		case <-runCtx.Done():
-			err = fmt.Errorf("task exceeded its %s deadline", timeout)
-			timedOut = true
-			cancelRun()
+			if errors.Is(parentCtx.Err(), context.Canceled) {
+				interrupted = true
+			} else {
+				err = fmt.Errorf("task exceeded its %s deadline", timeout)
+			}
 		}
-		if timedOut {
+		if !interrupted && errors.Is(parentCtx.Err(), context.Canceled) {
+			interrupted = true
+		}
+		if !interrupted && runCtx.Err() != nil {
+			err = fmt.Errorf("task exceeded its %s deadline", timeout)
+		}
+		cancelRun()
+		if interrupted {
 			break
 		}
 		if err == nil {
@@ -987,23 +1026,35 @@ func (s *Scheduler) runTask(task *Task) {
 			retriesExhausted = task.RetryOnFail
 			break
 		}
-		delay := retryDelay * time.Duration(1<<attempt)
-		log.Printf("WARN scheduler task retry: %s attempt %d/%d in %s: %v", task.ID, attempt+1, maxRetries, delay, err)
-		if delay >= time.Until(deadline) {
-			break
+		delay := retryDelay
+		if task.ID == "cve_update" {
+			delay *= time.Duration(1 << attempt)
 		}
+		log.Printf("WARN scheduler task retry: %s attempt %d/%d in %s: %v", task.ID, attempt+1, maxRetries, delay, err)
 		retryTimer := time.NewTimer(delay)
 		select {
 		case <-retryTimer.C:
-		case <-runCtx.Done():
-			retryTimer.Stop()
-			err = fmt.Errorf("task exceeded its %s deadline", timeout)
-			timedOut = true
-			cancelRun()
+		case <-parentCtx.Done():
+			if !retryTimer.Stop() {
+				select {
+				case <-retryTimer.C:
+				default:
+				}
+			}
+			interrupted = true
 		}
-		if timedOut {
+		if interrupted {
 			break
 		}
+	}
+	s.resultMu.Lock()
+	if parentCtx.Err() != nil {
+		interrupted = true
+	}
+	if interrupted {
+		s.resultMu.Unlock()
+		RecordTaskInterrupted(task.ID)
+		return
 	}
 
 	duration := time.Since(startTime)
@@ -1016,7 +1067,7 @@ func (s *Scheduler) runTask(task *Task) {
 	if err != nil {
 		status = TaskStatusFailed
 		errMsg = err.Error()
-		log.Printf("%s scheduler task failed: %s: %v", taskFailureSeverity(retriesExhausted), task.ID, err)
+		log.Printf("%s scheduler task failed: %s: %v", s.taskFailureSeverity(task.ID, retriesExhausted), task.ID, err)
 	} else {
 		log.Printf("DEBUG scheduler task completed: %s (took %v)", task.ID, time.Since(startTime))
 	}
@@ -1024,33 +1075,46 @@ func (s *Scheduler) runTask(task *Task) {
 	if s.database() != nil {
 		// Update the task summary row
 		if !s.updateTaskRun(task.ID, s.nodeID, status, errMsg, true) {
+			s.resultMu.Unlock()
 			log.Printf("WARN scheduler task result discarded after lock ownership changed: %s", task.ID)
 			return
 		}
+		s.resultMu.Unlock()
 		// Append a row to scheduler_history (AI.md PART 10)
 		s.appendHistory(task.ID, startTime, status, errMsg, durationMs)
 		s.mu.RLock()
 		nextRun := s.nextRuns[task.ID]
 		s.mu.RUnlock()
 		s.persistNextRun(task.ID, nextRun)
+	} else {
+		s.resultMu.Unlock()
 	}
 
 	switch status {
 	case TaskStatusFailed:
 		if task.OnFailure != nil {
-			task.OnFailure(err)
+			invokeSchedulerCallback(task.ID, "task failure", func() { task.OnFailure(err) })
 		}
 		if s.OnFailure != nil {
-			s.OnFailure(task, err)
+			invokeSchedulerCallback(task.ID, "scheduler failure", func() { s.OnFailure(task, err) })
 		}
 	case TaskStatusSuccess:
 		if task.OnSuccess != nil {
-			task.OnSuccess()
+			invokeSchedulerCallback(task.ID, "task success", task.OnSuccess)
 		}
 		if s.OnSuccess != nil {
-			s.OnSuccess(task)
+			invokeSchedulerCallback(task.ID, "scheduler success", func() { s.OnSuccess(task) })
 		}
 	}
+}
+
+func invokeSchedulerCallback(taskID, callbackType string, callback func()) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			log.Printf("ERROR scheduler: task %s %s callback panicked: %v\n%s", taskID, callbackType, recovered, debug.Stack())
+		}
+	}()
+	callback()
 }
 
 func taskFailureSeverity(retriesExhausted bool) string {
@@ -1060,10 +1124,51 @@ func taskFailureSeverity(retriesExhausted bool) string {
 	return "WARN"
 }
 
-func (s *Scheduler) acquireTaskLock(task *Task) bool {
+func (s *Scheduler) taskFailureSeverity(taskID string, retriesExhausted bool) string {
+	if !retriesExhausted {
+		return "WARN"
+	}
+	if taskID != "geoip_update" && taskID != "blocklist_update" && taskID != "cve_update" {
+		return "ERROR"
+	}
 	db := s.database()
 	if db == nil {
-		return true
+		return "WARN"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := db.QueryContext(ctx, `SELECT status FROM scheduler_history WHERE task_id = ? AND status IN ('success', 'failed') ORDER BY id DESC LIMIT 2`, taskID)
+	if err != nil {
+		log.Printf("WARN scheduler: could not read recent outcomes for %s before selecting failure severity: %v", taskID, err)
+		return "WARN"
+	}
+	defer func() { _ = rows.Close() }()
+	consecutiveFailures := 0
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			log.Printf("WARN scheduler: could not scan recent outcomes for %s before selecting failure severity: %v", taskID, err)
+			return "WARN"
+		}
+		if status != string(TaskStatusFailed) {
+			break
+		}
+		consecutiveFailures++
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("WARN scheduler: could not finish reading recent outcomes for %s before selecting failure severity: %v", taskID, err)
+		return "WARN"
+	}
+	if consecutiveFailures < 2 {
+		return "WARN"
+	}
+	return "ERROR"
+}
+
+func (s *Scheduler) acquireTaskLock(task *Task) (bool, bool) {
+	db := s.database()
+	if db == nil {
+		return true, false
 	}
 	timeout := task.Timeout
 	if timeout <= 0 {
@@ -1081,24 +1186,37 @@ SET locked_by = ?, locked_at = ?, last_status = CASE WHEN locked_by IS NOT NULL 
 WHERE id = ? AND (locked_by IS NULL OR locked_at < ? - ?)`, s.nodeID, now, task.ID, now, int64(lease.Seconds()))
 	if err != nil {
 		log.Printf("Scheduler: failed to acquire lock for task %s: %v", task.ID, err)
-		return false
+		return false, false
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {
 		log.Printf("Scheduler: failed to confirm lock for task %s: %v", task.ID, err)
-		return false
+		return false, false
 	}
 	if changed != 1 {
-		return false
+		var exists int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&exists); err != nil {
+			log.Printf("Scheduler: failed to confirm contention for task %s: %v", task.ID, err)
+			return false, false
+		}
+		return false, exists == 1
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE scheduler_tasks SET last_status = 'running', last_error = NULL WHERE id = ? AND locked_by = ?`, task.ID, s.nodeID); err != nil {
 		log.Printf("Scheduler: failed to mark task %s running: %v", task.ID, err)
 		if _, cleanupErr := db.ExecContext(ctx, `UPDATE scheduler_tasks SET locked_by = NULL, locked_at = NULL WHERE id = ? AND locked_by = ?`, task.ID, s.nodeID); cleanupErr != nil {
 			log.Printf("Scheduler: failed to release lock for task %s after initialization error: %v", task.ID, cleanupErr)
 		}
-		return false
+		return false, false
 	}
-	return true
+	return true, false
+}
+
+func (s *Scheduler) recordSkippedOccurrence(task *Task) {
+	log.Printf("DEBUG scheduler task skipped while prior run is active: %s", task.ID)
+	if s.database() == nil {
+		return
+	}
+	s.appendHistory(task.ID, time.Now(), TaskStatusSkipped, "", 0)
 }
 
 // appendHistory inserts a run record into scheduler_history.
@@ -1246,11 +1364,20 @@ func (s *Scheduler) RunNow(taskID string) error {
 	}
 
 	manualTask := *task
+	if s.running {
+		s.taskWG.Add(1)
+	}
+	tracked := s.running
 	s.mu.RUnlock()
 	if manualTask.ManualFn != nil {
 		manualTask.Fn = manualTask.ManualFn
 	}
-	go s.runTask(&manualTask)
+	go func() {
+		if tracked {
+			defer s.taskWG.Done()
+		}
+		s.runTask(&manualTask)
+	}()
 	return nil
 }
 

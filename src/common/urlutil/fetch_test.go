@@ -84,15 +84,24 @@ func TestValidateRemoteURL_UnspecifiedHostnameRejected(t *testing.T) {
 
 func TestIsBlockedFetchIP(t *testing.T) {
 	blocked := []string{
-		"127.0.0.1", "::1", // loopback
-		"10.0.0.1", "192.168.1.1", "172.16.0.1", // private
-		"169.254.1.1",     // link-local unicast
-		"100.64.0.1",      // Carrier-grade NAT.
-		"168.63.129.16",   // Azure metadata/platform address.
-		"100.100.100.200", // Alibaba metadata address.
-		"0.0.0.0", "::",   // unspecified
-		"224.0.0.1",   // multicast
-		"239.255.0.1", // link-local multicast (also multicast)
+		// loopback
+		"127.0.0.1", "::1",
+		// private
+		"10.0.0.1", "192.168.1.1", "172.16.0.1",
+		// link-local unicast
+		"169.254.1.1",
+		// Carrier-grade NAT.
+		"100.64.0.1",
+		// Azure metadata/platform address.
+		"168.63.129.16",
+		// Alibaba metadata address.
+		"100.100.100.200",
+		// unspecified
+		"0.0.0.0", "::",
+		// multicast
+		"224.0.0.1",
+		// link-local multicast (also multicast)
+		"239.255.0.1",
 	}
 	for _, s := range blocked {
 		ip := net.ParseIP(s)

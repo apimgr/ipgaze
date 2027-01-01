@@ -38,12 +38,17 @@ var (
 	BuildDate            = "N/A"
 	BuildEpoch           = "0"
 	OfficialSite         = ""
+	ProjectSpecVersion   = ""
+	AppResetEnabled      = false
+	AppResetCutoff       = ""
+	AppResetBaseCutoff   = ""
+	AppResetFloor        = ""
 )
 
-// Config is the immutable application configuration plus the run-time seams
+// ServerRuntimeConfig is the immutable application configuration plus the run-time seams
 // needed by the server lifecycle. A nil Listener means the production bind
 // address is used; tests can inject a listener on 127.0.0.1:0.
-type Config struct {
+type ServerRuntimeConfig struct {
 	App                *config.AppConfig
 	Version            string
 	CommitID           string
@@ -72,6 +77,7 @@ type serverRuntime struct {
 	markShuttingDown   func()
 	cleanup            func(context.Context) error
 	restartRequested   <-chan struct{}
+	startupObserver    func(string)
 }
 
 func (r *serverRuntime) activeHTTPServer() *http.Server {
@@ -103,8 +109,8 @@ func (e *ExitCodeError) Error() string {
 
 func (e *ExitCodeError) Unwrap() error { return e.Err }
 
-// ExitCode returns an explicit status carried by a run error, or fallback.
-func ExitCode(err error, fallback int) int {
+// ResolveExitCode returns the status carried by a run error, or fallback.
+func ResolveExitCode(err error, fallback int) int {
 	var exitErr *ExitCodeError
 	if errors.As(err, &exitErr) {
 		return exitErr.Code
@@ -113,22 +119,27 @@ func ExitCode(err error, fallback int) int {
 }
 
 // ConfigureBuildInfo installs the build metadata embedded by the binary linker.
-func ConfigureBuildInfo(version, commitID, buildDate, buildEpochValue, officialSite string) {
+func ConfigureBuildInfo(version, commitID, buildDate, buildEpochValue, officialSite, specVersion, appReset, appResetCutoff, appResetBaseCutoff, appResetFloor string) {
 	Version = version
 	commonversion.Version = version
 	CommitID = commitID
 	BuildDate = buildDate
 	BuildEpoch = buildEpochValue
 	OfficialSite = officialSite
+	ProjectSpecVersion = specVersion
+	AppResetEnabled, _ = config.ParseBool(appReset, false)
+	AppResetCutoff = appResetCutoff
+	AppResetBaseCutoff = appResetBaseCutoff
+	AppResetFloor = appResetFloor
 	if epoch := buildEpoch(); epoch > 0 {
 		BuildDate = time.Unix(epoch, 0).UTC().Format(time.RFC3339)
 	}
 }
 
 // BuildConfig loads the operator configuration after main has parsed flags.
-func BuildConfig() (*Config, error) {
+func BuildConfig() (*ServerRuntimeConfig, error) {
 	if isServerStartupCommand() {
-		return &Config{
+		return &ServerRuntimeConfig{
 			App:                config.DefaultConfig(),
 			Version:            Version,
 			CommitID:           CommitID,
@@ -155,7 +166,7 @@ func BuildConfig() (*Config, error) {
 		appConfig.Backup.Dir = dirs.Backup
 	}
 	warnMissingAdminEmail(appConfig)
-	return &Config{
+	return &ServerRuntimeConfig{
 		App:          appConfig,
 		Version:      Version,
 		CommitID:     CommitID,
@@ -179,7 +190,7 @@ func shadowedConfigPathsForFlags(flagSet map[string]bool) []string {
 	}
 	if strings.TrimSpace(os.Getenv("LOG_DIR")) != "" ||
 		(flagSet["log"] && logDirFlag != nil && strings.TrimSpace(*logDirFlag) != "") {
-		paths["log.dir"] = struct{}{}
+		paths["logging.dir"] = struct{}{}
 	}
 	if strings.TrimSpace(os.Getenv("CACHE_DIR")) != "" ||
 		(flagSet["cache"] && cacheDirFlag != nil && strings.TrimSpace(*cacheDirFlag) != "") {
@@ -211,7 +222,7 @@ func shadowedConfigPathsForFlags(flagSet map[string]bool) []string {
 	}
 	if flagSet["baseurl"] && baseurlFlag != nil {
 		if _, err := config.NormalizeBaseURLPath(*baseurlFlag); err == nil {
-			paths["server.baseurl"] = struct{}{}
+			paths["server.base_path"] = struct{}{}
 		}
 	}
 	if flagSet["daemon"] {
@@ -230,7 +241,7 @@ func applyBaseURLOverride(cfg *config.AppConfig, explicit bool, value string) {
 		return
 	}
 	if normalized, err := config.NormalizeBaseURLPath(value); err == nil {
-		cfg.Server.BaseURL = normalized
+		cfg.Server.BasePath = normalized
 	}
 }
 
@@ -258,12 +269,12 @@ func HandleEarlyFlags(binaryName string) bool {
 	}
 	if shellCmd != nil && *shellCmd != "" {
 		if err := handleShellCommand(*shellCmd, binaryName, OutputLanguage()); err != nil {
-			if ExitCode(err, 0) == exIoErr {
+			if ResolveExitCode(err, 0) == exIoErr {
 				writeStdoutFailure(os.Stderr, err)
 				os.Exit(exIoErr)
 			}
 			fmt.Fprintln(os.Stderr, earlyUsageErrorMessage(binaryName, OutputLanguage(), err))
-			os.Exit(ExitCode(err, 1))
+			os.Exit(ResolveExitCode(err, 1))
 		}
 		return true
 	}
@@ -272,7 +283,7 @@ func HandleEarlyFlags(binaryName string) bool {
 
 func earlyUsageErrorMessage(binaryName, language string, err error) string {
 	message := fmt.Sprintf("%s: %v", binaryName, err)
-	if ExitCode(err, 1) == exUsage {
+	if ResolveExitCode(err, 1) == exUsage {
 		message += "\n" + i18n.TranslateFormat(language, "cli.usage_hint", "binary", binaryName)
 	}
 	return message
@@ -326,9 +337,9 @@ func writeCommandHelp(command, binaryName, lang string) error {
 		if err := writeStandardOutput("%s\n", serviceHelpCommands(lang)); err != nil {
 			return err
 		}
-		status, statusErr := svcmgr.NewSystemServiceManager().StatusDetails()
+		status, statusErr := svcmgr.NewSystemServiceManager().GetSystemServiceStatusDetails()
 		if statusErr != nil {
-			status = svcmgr.StatusInfo{}
+			status = svcmgr.SystemServiceStatusInfo{}
 		}
 		return writeStandardOutput("%s\n", formatServiceHelpStatus(lang, status))
 	case "maintenance":
@@ -444,7 +455,7 @@ func serviceHelpCommands(lang string) string {
 	return strings.TrimSuffix(help, separator)
 }
 
-func formatServiceHelpStatus(lang string, status svcmgr.StatusInfo) string {
+func formatServiceHelpStatus(lang string, status svcmgr.SystemServiceStatusInfo) string {
 	installed, state, autoStart := "service_status_unknown", "service_status_unknown", "service_status_unknown"
 	if status.Available {
 		installed = "service_status_not_installed"
@@ -586,7 +597,7 @@ func configuredDirectories() (paths.Directories, error) {
 	} else {
 		configuredLogDir, found, peekErr := config.PeekLogDir(filepath.Join(dirs.Config, "server.yml"))
 		if peekErr != nil {
-			return paths.Directories{}, fmt.Errorf("read log.dir configuration: %w", peekErr)
+			return paths.Directories{}, fmt.Errorf("read logging.dir configuration: %w", peekErr)
 		}
 		if found {
 			dirs.Logs = configuredLogDir
@@ -642,8 +653,8 @@ func OutputLanguage() string {
 	return activeOutputLanguage
 }
 
-// Run executes startup and the production server lifecycle.
-func Run(ctx context.Context, cfg *Config) error {
+// RunIPGazeServer executes startup and the production server lifecycle.
+func RunIPGazeServer(ctx context.Context, cfg *ServerRuntimeConfig) error {
 	if cfg == nil || cfg.App == nil {
 		return fmt.Errorf("missing application configuration")
 	}
@@ -652,7 +663,7 @@ func Run(ctx context.Context, cfg *Config) error {
 
 // run starts the same production HTTP servers prepared by startup and owns the
 // cancellable serve and graceful-shutdown lifecycle.
-func run(ctx context.Context, cfg *Config) error {
+func run(ctx context.Context, cfg *ServerRuntimeConfig) error {
 	if ctx == nil {
 		return fmt.Errorf("missing run context")
 	}
@@ -667,61 +678,81 @@ func run(ctx context.Context, cfg *Config) error {
 	if runtime.httpServer != nil && httpListener == nil {
 		return fmt.Errorf("missing HTTP listener")
 	}
-	signalHandler := serversignal.NewSignalHandler()
-	stopListening := signalHandler.Setup(ctx)
+	var signalHandler *serversignal.SignalHandler
+	var stopListening func()
+	if err := runStartupOperation(ctx, startupStepSignals, runtime.startupObserver, func(context.Context) error {
+		signalHandler = serversignal.NewSignalHandler()
+		stopListening = signalHandler.Setup(ctx)
+		return nil
+	}); err != nil {
+		return err
+	}
 	defer stopListening()
 	serveErrors := make(chan error, 2)
-	if runtime.httpServer != nil {
-		go serveHTTP(runtime.httpServer, httpListener, serveErrors, false)
-	}
-	if runtime.httpsServer != nil {
-		if runtime.httpsHub == nil {
-			return fmt.Errorf("missing HTTPS listener hub")
+	if err := runStartupOperation(ctx, startupStepHTTPServing, runtime.startupObserver, func(context.Context) error {
+		if runtime.httpServer != nil {
+			go serveHTTP(runtime.httpServer, httpListener, serveErrors, false)
 		}
-		go serveHTTP(runtime.httpsServer, runtime.httpsHub.Listener(), serveErrors, true)
+		if runtime.httpsServer != nil {
+			if runtime.httpsHub == nil {
+				return fmt.Errorf("missing HTTPS listener hub")
+			}
+			go serveHTTP(runtime.httpsServer, runtime.httpsHub.Listener(), serveErrors, true)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
-	if runtime.onReady != nil {
-		runtime.onReady()
-	}
-	if cfg.Ready != nil {
-		close(cfg.Ready)
+	if err := runStartupOperation(ctx, startupStepReadiness, runtime.startupObserver, func(context.Context) error {
+		if runtime.onReady != nil {
+			runtime.onReady()
+		}
+		if cfg.Ready != nil {
+			close(cfg.Ready)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	shutdown := func(cause error) error {
-		if runtime.markShuttingDown != nil {
-			runtime.markShuttingDown()
-		}
-		if runtime.onShutdown != nil {
-			runtime.onShutdown(cause)
-		}
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		var shutdownErr error
-		if activeServer := runtime.activeHTTPSServer(); activeServer != nil {
-			if err := activeServer.Shutdown(shutdownCtx); err != nil {
-				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown HTTPS server: %w", err))
+		shutdownErr := runStartupOperation(context.Background(), startupStepShutdown, runtime.startupObserver, func(context.Context) error {
+			if runtime.markShuttingDown != nil {
+				runtime.markShuttingDown()
 			}
-		}
-		if activeServer := runtime.activeHTTPServer(); activeServer != nil {
-			if err := activeServer.Shutdown(shutdownCtx); err != nil {
-				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown HTTP server: %w", err))
+			if runtime.onShutdown != nil {
+				runtime.onShutdown(cause)
 			}
-		}
-		for _, hub := range []*netutil.ListenerHub{runtime.httpsHub, runtime.httpHub} {
-			if hub != nil {
-				if err := hub.Close(); err != nil && err != net.ErrClosed {
-					shutdownErr = errors.Join(shutdownErr, err)
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			var cleanupErr error
+			if activeServer := runtime.activeHTTPSServer(); activeServer != nil {
+				if err := activeServer.Shutdown(shutdownCtx); err != nil {
+					cleanupErr = errors.Join(cleanupErr, fmt.Errorf("shutdown HTTPS server: %w", err))
 				}
 			}
-		}
-		if runtime.httpHub == nil && httpListener != nil {
-			if err := httpListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-				shutdownErr = errors.Join(shutdownErr, err)
+			if activeServer := runtime.activeHTTPServer(); activeServer != nil {
+				if err := activeServer.Shutdown(shutdownCtx); err != nil {
+					cleanupErr = errors.Join(cleanupErr, fmt.Errorf("shutdown HTTP server: %w", err))
+				}
 			}
-		}
-		if runtime.cleanup != nil {
-			shutdownErr = errors.Join(shutdownErr, runtime.cleanup(shutdownCtx))
-		}
+			for _, hub := range []*netutil.ListenerHub{runtime.httpsHub, runtime.httpHub} {
+				if hub != nil {
+					if err := hub.Close(); err != nil && err != net.ErrClosed {
+						cleanupErr = errors.Join(cleanupErr, err)
+					}
+				}
+			}
+			if runtime.httpHub == nil && httpListener != nil {
+				if err := httpListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+					cleanupErr = errors.Join(cleanupErr, err)
+				}
+			}
+			if runtime.cleanup != nil {
+				cleanupErr = errors.Join(cleanupErr, runtime.cleanup(shutdownCtx))
+			}
+			return cleanupErr
+		})
 		return errors.Join(cause, shutdownErr)
 	}
 

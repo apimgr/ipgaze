@@ -108,8 +108,10 @@ func sendAPIResponse(w http.ResponseWriter, status int, resp *APIResponse) {
 	if err != nil {
 		log.Printf("ERROR: api_error_encode_failed request_id=%q http_status=%d", w.Header().Get("X-Request-ID"), status)
 		// Fallback: write a minimal error body; headers already sent so status is fixed.
-		w.Write([]byte("{\n  \"ok\": false,\n  \"error\": \"SERVER_ERROR\",\n  \"message\": \"failed to encode response\"\n}\n")) //nolint:errcheck
+		//nolint:errcheck
+		w.Write([]byte("{\n  \"ok\": false,\n  \"error\": \"SERVER_ERROR\",\n  \"message\": \"failed to encode response\"\n}\n"))
 		return
 	}
-	w.Write(b) //nolint:errcheck
+	//nolint:errcheck
+	w.Write(b)
 }

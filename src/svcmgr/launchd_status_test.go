@@ -44,10 +44,37 @@ func TestLaunchdProcessStatus(t *testing.T) {
 }
 
 func TestLaunchdDisableUsesLoadedStateRatherThanRunningState(t *testing.T) {
-	if !shouldUnloadLaunchd(StatusInfo{State: "stopped", AutoStart: "enabled"}) {
+	if !shouldUnloadLaunchd(SystemServiceStatusInfo{Loaded: true, State: "stopped", AutoStart: "disabled"}) {
 		t.Fatal("loaded stopped launchd job should remain eligible for unload")
 	}
-	if shouldUnloadLaunchd(StatusInfo{State: "stopped", AutoStart: "disabled"}) {
+	if shouldUnloadLaunchd(SystemServiceStatusInfo{Loaded: false, State: "stopped", AutoStart: "enabled"}) {
 		t.Fatal("unloaded launchd job should not be unloaded again")
+	}
+}
+
+func TestLaunchdServiceEnabledParsesPersistentOverride(t *testing.T) {
+	label := "io.github.apimgr.ipgaze"
+	tests := []struct {
+		name   string
+		value  string
+		wantOn bool
+	}{
+		{name: "launchctl disabled true", value: "true", wantOn: false},
+		{name: "launchctl enabled false", value: "false", wantOn: true},
+		{name: "legacy disabled", value: "disabled", wantOn: false},
+		{name: "legacy enabled", value: "enabled", wantOn: true},
+		{name: "absent override defaults enabled", value: "", wantOn: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			output := "disabled services = {\n"
+			if test.value != "" {
+				output += `  "` + label + `" => ` + test.value + ";\n"
+			}
+			output += "}\n"
+			if got := launchdServiceEnabled(output, label); got != test.wantOn {
+				t.Fatalf("launchdServiceEnabled() = %t, want %t", got, test.wantOn)
+			}
+		})
 	}
 }

@@ -32,7 +32,6 @@ ipgaze [flags]
 | `--maintenance security show <tracking-id>` | Show non-identifying metadata for one report |
 | `--maintenance security export <tracking-id> [--output FILE]` | Export only the stored encrypted notification payload; default file permissions are `0600`, and `--output -` writes the ciphertext to stdout |
 | `--maintenance security update <tracking-id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]` | Update report status, researcher-visible comment, expected disclosure date, severity, or CVE assignment |
-| `--maintenance security adopt-legacy` | One-time manual pre-start rebuild of a pre-template security report table |
 | `--maintenance token list\|revoke` | List or revoke issued API tokens by prefix (operator authorization required) |
 | `--maintenance data export --owner <prefix> [--output FILE]` | Write the owner's JSON data export (`0600` by default; `--output -` writes to stdout) |
 | `--maintenance data delete --owner <prefix> [--yes]` | Delete that owner's tokens and data in one transaction; confirmation requires the owner ID unless `--yes` is supplied |
@@ -47,30 +46,37 @@ ipgaze [flags]
 | `--maintenance tor <status|validate|restart|regenerate|vanity|import-keys>` | Inspect or manage the running Tor hidden service through its loopback-only control channel |
 | `--shell --help` | Show shell integration usage and supported shells |
 
-`security adopt-legacy` requires operator authorization, a verified database
-backup, and a stopped service. Type `BACKUP VERIFIED` when prompted. It maps
-`encrypted_body` → `body_enc`, `encryption` → `body_alg`,
-`affected_component` → `component`, `credit_preference` → `credit_pref`,
-`maintainer_comment` → `researcher_comment`, `access_token_hash` → `token_hash`,
-and `last_access_day` → `token_last_used`. Legacy statuses `Received`,
-`Triaged`, `Confirmed`, `Patching`, `Disclosed`, and `Won't Fix` map to
-`received`, `triaged`, `confirmed`, `patching`, `disclosed`, and `wont_fix`.
-Credit choices `real_name`, `handle`, `anonymous`, and `no` map to `name`,
-`handle`, `anon`, and `no`. The command preserves the encrypted body and never
-tries to reverse legacy security ID HMACs. MySQL/MariaDB retains the original
-table with an `_adopted` suffix for manual review and removal.
-Adoption refuses ambiguous legacy/canonical table pairs, unexpected incoming
-foreign keys, unexpected or incomplete legacy schemas, invalid status/credit
-values, unparseable creation dates, and credit names over 100 Unicode
-characters. Prior `enc:v1:` credit values are decoded with the configured
-encryption key; if one cannot be decrypted, adoption stops before the swap.
-Report body ciphertext is copied unchanged. Adoption validates and counts copied rows
-before swapping; a failed pre-swap check leaves the legacy table in place.
-
 Programmable completions are available for bash, zsh, fish, PowerShell, and
 pwsh. Requests for sh, dash, or ksh return exit code 2. The `--shell init`
 command remains safe in those shells and prints a comment instead of trying to
 load a completion function.
+
+### Client owner-token commands
+
+The CLI can issue and manage owner tokens against a server that supports the
+versioned token API. A newly issued primary owner token is saved to the active
+`cli.yml` only when no token was already configured or supplied. Token values
+are returned only by issue, create, reveal, and rotate operations; protect the
+terminal output because it contains a credential.
+
+```bash
+ipgaze-cli token issue
+ipgaze-cli token list
+ipgaze-cli token primary reveal
+ipgaze-cli token primary rotate
+ipgaze-cli token primary revoke LAST4
+ipgaze-cli token linked create automation read-write 30d
+ipgaze-cli token linked reveal TOKEN_ID
+ipgaze-cli token linked rotate TOKEN_ID
+ipgaze-cli token linked update TOKEN_ID automation 90d
+ipgaze-cli token linked revoke TOKEN_ID
+```
+
+Linked-token scopes are `read` and `read-write`; expiry accepts `never`,
+`7d`, `30d`, `90d`, `1y`, or a UTC date in `YYYY-MM-DD` form. Primary-token
+revocation requires the final four characters of the primary token and removes
+the owner, its linked tokens, and its owned resources. The token commands emit
+JSON so one-time secret values are explicit in automation output.
 
 Scheduled backups create a verified full backup and a cumulative daily
 incremental. An incremental restore requires its referenced full backup in the
@@ -192,9 +198,9 @@ between every-start, command-scoped, and first-run-only values, is in the
 The `ipgaze-cli` binary is a command-line client for IP lookups and TCP port
 reachability checks.
 
-The default release binary is statically linked and supports the TUI. Optional
-`ipgaze-cli-gui-*` artifacts are separate desktop builds; they are dynamically
-linked, and Linux builds require the loader used by their toolchain.
+The release binary is statically linked and includes GUI, TUI, and command line
+modes. Linux GUI uses pure-Go X11 or Wayland with CPU rendering; macOS and
+Windows use the native gogpu window backend. BSD builds omit GUI mode.
 
 ### Usage
 
@@ -291,6 +297,16 @@ cache:
   enabled: true
   ttl: 5m
   max_size: 100MB
+
+tui:
+  enabled: true
+  theme: dark
+  mouse: true
+  unicode: true
+
+display:
+  # auto, gui, or tui
+  mode: auto
 ```
 
 Long CLI results use `less` or `more` when `output.pager` is `always`. The
@@ -299,9 +315,26 @@ always writes directly. Successful API responses are cached under the user's
 client cache directory for `cache.ttl`, up to `cache.max_size`. Set
 `cache.enabled: false` to disable response caching.
 
-### First-Run Wizard
+### Interactive Display and First-Run Setup
 
-On first run, the client prompts for configuration in the available GUI or TUI. In a non-interactive session without a command, it prints usage and exits with code 2; set `server.primary` in `cli.yml` or provide a command. Commands continue to work in headless sessions.
+With no command, `display.mode: auto` opens the GUI when a supported local
+display is available, or the TUI in an interactive terminal. Remote display
+sessions use the terminal. If neither a supported display nor an interactive
+terminal is available, the client prints usage and exits with code 2. A
+positional address or command, or an action flag such as `--update`, always
+runs command-line mode.
+
+Set `display.mode` to `gui` or `tui` to choose an interactive mode explicitly.
+A forced GUI mode reports an unavailable-mode error when that platform has no
+GUI backend (BSD builds omit GUI mode). A forced TUI mode requires a usable
+terminal; `TERM=dumb` is rejected. Set `tui.enabled: false` to make automatic
+interactive terminal detection use command-line mode instead. The GUI is
+available on Linux with X11 or Wayland and on macOS and Windows.
+
+On first run, the client prompts for configuration in the selected interactive
+mode. In a non-interactive session without a command, it prints usage and
+exits with code 2; set `server.primary` in `cli.yml` or provide a command.
+Commands continue to work in headless sessions.
 
 In an interactive terminal, the client prompts for configuration:
 

@@ -570,6 +570,47 @@ func TestSSRContentNegotiationHonoursClient(t *testing.T) {
 	}
 }
 
+func TestSSRVersionedLookupAPIContentNegotiation(t *testing.T) {
+	routes := []string{
+		"/api/v1",
+		"/api/v1/homepage",
+		"/api/v1/json",
+		"/api/v1/ip",
+		"/api/v1/ip/8.8.8.8",
+		"/api/v1/country",
+		"/api/v1/country-iso",
+		"/api/v1/city",
+		"/api/v1/coordinates",
+		"/api/v1/asn",
+		"/api/v1/asn-org",
+		"/api/v1/port/1",
+		"/api/v1/version",
+	}
+	for _, route := range routes {
+		t.Run(strings.TrimPrefix(route, "/api/v1/"), func(t *testing.T) {
+			status, body, header := getBody(t, route, http.Header{"Accept": []string{"application/json"}})
+			if status != http.StatusOK {
+				t.Fatalf("GET %s with JSON Accept returned %d: %s", route, status, body)
+			}
+			if contentType := header.Get("Content-Type"); !strings.Contains(contentType, "application/json") {
+				t.Fatalf("GET %s with JSON Accept returned Content-Type %q", route, contentType)
+			}
+			var payload any
+			if err := json.Unmarshal([]byte(body), &payload); err != nil {
+				t.Fatalf("GET %s with JSON Accept returned invalid JSON: %v", route, err)
+			}
+
+			status, body, header = getBody(t, route, http.Header{"Accept": []string{"text/plain"}})
+			if status != http.StatusOK {
+				t.Fatalf("GET %s with plain-text Accept returned %d: %s", route, status, body)
+			}
+			if contentType := header.Get("Content-Type"); !strings.Contains(contentType, "text/plain") {
+				t.Errorf("GET %s with plain-text Accept returned Content-Type %q", route, contentType)
+			}
+		})
+	}
+}
+
 func TestSSRAnalyticsLoadsOnlyAfterConsent(t *testing.T) {
 	appURL := newAnalyticsFixtureServer(t)
 	request := func(cookie string) string {
@@ -1131,7 +1172,7 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 		t.Fatalf("GET /api/swagger returned %d, want 200", status)
 	}
 	var doc struct {
-		OpenAPI    string                    `json:"openapi"`
+		OpenAPI    string                     `json:"openapi"`
 		Paths      map[string]json.RawMessage `json:"paths"`
 		Components struct {
 			Schemas map[string]any `json:"schemas"`
@@ -1167,24 +1208,6 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 	optionalWhenUnconfigured := map[string]bool{
 		"/.well-known/pgp-key.asc": true,
 		"/server/tracking.js":      true,
-		"/asn":                     true,
-		"/asn-org":                 true,
-		"/asn-org.txt":             true,
-		"/asn.txt":                 true,
-		"/api/v1/asn":              true,
-		"/api/v1/asn-org":          true,
-		"/api/v1/city":             true,
-		"/api/v1/coordinates":      true,
-		"/api/v1/country":          true,
-		"/api/v1/country-iso":      true,
-		"/city":                    true,
-		"/city.txt":                true,
-		"/coordinates":             true,
-		"/coordinates.txt":         true,
-		"/country":                 true,
-		"/country-iso":             true,
-		"/country-iso.txt":         true,
-		"/country.txt":             true,
 	}
 	pathValues := map[string]string{
 		"field": "ip", "filename": "ipgaze-cli-linux-amd64", "id": "00000000-0000-7000-8000-000000000000",
@@ -1307,7 +1330,7 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 			}
 			var res *http.Response
 			if operationID == "v1Contact" {
-				res = submitContactAPIRequest(t)
+				res = submitContactAPIRequest(t, "application/json")
 			} else {
 				res = openAPIRouteRequest(t, method, requestPath, contentType, body)
 			}
@@ -1343,6 +1366,51 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 			if bodyErr := openAPIResponseBodyError(responses[statusKey], res.Header.Get("Content-Type"), responseBody); bodyErr != nil {
 				t.Errorf("OpenAPI %s %s response body violates its documented content: %v", method, path, bodyErr)
 			}
+			if strings.HasPrefix(path, "/api/") && !openAPITextNegotiationExempt(operationID, responses) && openAPIHasSuccessMediaType(responses, "application/json") {
+				var textResponse *http.Response
+				if operationID == "v1Contact" {
+					textResponse = submitContactAPIRequest(t, "text/plain")
+				} else {
+					textResponse = openAPIRouteRequestWithAccept(t, method, requestPath, contentType, body, "text/plain")
+				}
+				textBody, textReadErr := io.ReadAll(textResponse.Body)
+				textResponse.Body.Close()
+				if textReadErr != nil {
+					t.Errorf("OpenAPI %s %s text response read failed: %v", method, path, textReadErr)
+				} else if textResponse.StatusCode < http.StatusOK || textResponse.StatusCode >= http.StatusMultipleChoices {
+					t.Errorf("OpenAPI %s %s with Accept: text/plain returned %d: %s", method, path, textResponse.StatusCode, textBody)
+				} else if !strings.HasPrefix(strings.ToLower(textResponse.Header.Get("Content-Type")), "text/plain") {
+					t.Errorf("OpenAPI %s %s with Accept: text/plain returned Content-Type %q", method, path, textResponse.Header.Get("Content-Type"))
+				}
+			}
+			if method == http.MethodGet && !strings.HasPrefix(path, "/api/") && openAPIHasSuccessMediaType(responses, "text/html") {
+				textResponse := openAPIRouteRequestWithAccept(t, method, requestPath, contentType, body, "text/plain")
+				textBody, textReadErr := io.ReadAll(textResponse.Body)
+				textResponse.Body.Close()
+				if textReadErr != nil {
+					t.Errorf("OpenAPI page %s text response read failed: %v", path, textReadErr)
+				} else if textResponse.StatusCode < http.StatusOK || textResponse.StatusCode >= http.StatusMultipleChoices {
+					t.Errorf("OpenAPI page %s with Accept: text/plain returned %d: %s", path, textResponse.StatusCode, textBody)
+				} else if !strings.HasPrefix(strings.ToLower(textResponse.Header.Get("Content-Type")), "text/plain") {
+					t.Errorf("OpenAPI page %s with Accept: text/plain returned Content-Type %q", path, textResponse.Header.Get("Content-Type"))
+				} else if regexp.MustCompile(`(?i)<(?:!doctype|/?(?:html|body|head)(?:[[:space:]>]))`).MatchString(string(textBody)) {
+					t.Errorf("OpenAPI page %s with Accept: text/plain returned HTML markup", path)
+				}
+			}
+			if method == http.MethodGet && strings.HasSuffix(strings.ToLower(path), ".txt") {
+				txtResponse := openAPIRouteRequestWithAccept(t, method, requestPath, contentType, body, "*/*")
+				txtBody, txtReadErr := io.ReadAll(txtResponse.Body)
+				txtResponse.Body.Close()
+				if txtReadErr != nil {
+					t.Errorf("OpenAPI .txt route %s response read failed: %v", path, txtReadErr)
+				} else if txtResponse.StatusCode != http.StatusOK {
+					t.Errorf("OpenAPI .txt route %s returned %d: %s", path, txtResponse.StatusCode, txtBody)
+				} else if !strings.HasPrefix(strings.ToLower(txtResponse.Header.Get("Content-Type")), "text/plain") {
+					t.Errorf("OpenAPI .txt route %s returned Content-Type %q", path, txtResponse.Header.Get("Content-Type"))
+				} else if strings.TrimSpace(string(txtBody)) == "" {
+					t.Errorf("OpenAPI .txt route %s returned an empty body", path)
+				}
+			}
 		}
 	}
 	status, _, _ = getBody(t, "/security.txt", nil)
@@ -1370,6 +1438,29 @@ func documentedSuccessStatusKeys(responses map[string]any) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func openAPIHasSuccessMediaType(responses map[string]any, expected string) bool {
+	for status, rawResponse := range responses {
+		code, err := strconv.Atoi(status)
+		if err != nil || code < http.StatusOK || code >= http.StatusMultipleChoices {
+			continue
+		}
+		response, ok := rawResponse.(map[string]any)
+		if !ok {
+			continue
+		}
+		content, ok := response["content"].(map[string]any)
+		if !ok {
+			continue
+		}
+		for mediaType := range content {
+			if strings.EqualFold(mediaType, expected) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func openAPIResponseBodyError(responseSpec any, contentType string, body []byte) error {
@@ -1420,12 +1511,16 @@ func responseContentTypes(content map[string]any) []string {
 }
 
 func openAPIRouteRequest(t *testing.T, method, path, contentType string, body []byte) *http.Response {
+	return openAPIRouteRequestWithAccept(t, method, path, contentType, body, "application/json")
+}
+
+func openAPIRouteRequestWithAccept(t *testing.T, method, path, contentType string, body []byte, accept string) *http.Response {
 	t.Helper()
 	request, err := http.NewRequest(method, baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("building OpenAPI fixture request for %s %s: %v", method, path, err)
 	}
-	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Accept", accept)
 	request.Header.Set("User-Agent", browserUserAgent)
 	if method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete {
 		if !strings.Contains(request.URL.Path, "/api/") {
@@ -1442,6 +1537,56 @@ func openAPIRouteRequest(t *testing.T, method, path, contentType string, body []
 		t.Fatalf("requesting OpenAPI fixture %s %s: %v", method, path, err)
 	}
 	return response
+}
+
+func openAPITextNegotiationExempt(operationID string, responses map[string]any) bool {
+	operationID = strings.ToLower(strings.ReplaceAll(operationID, "_", ""))
+	if operationID == "apigraphqlget" || operationID == "v1graphqlget" {
+		return true
+	}
+	for status, rawResponse := range responses {
+		code, err := strconv.Atoi(status)
+		if err != nil || code < http.StatusOK || code >= http.StatusMultipleChoices {
+			continue
+		}
+		response, ok := rawResponse.(map[string]any)
+		if !ok {
+			continue
+		}
+		content, ok := response["content"].(map[string]any)
+		if !ok {
+			continue
+		}
+		for mediaType := range content {
+			if strings.EqualFold(mediaType, "application/octet-stream") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestOpenAPITextNegotiationExemptions(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		operation string
+		responses map[string]any
+		want      bool
+	}{
+		{name: "GraphQL protocol response", operation: "v1GraphqlGet", want: true},
+		{name: "binary download", operation: "cliBinaryV1", responses: map[string]any{
+			"200": map[string]any{"content": map[string]any{"application/octet-stream": map[string]any{}}},
+		}, want: true},
+		{name: "ordinary JSON API", operation: "v1Homepage", responses: map[string]any{
+			"200": map[string]any{"content": map[string]any{"application/json": map[string]any{}}},
+		}, want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := openAPITextNegotiationExempt(test.operation, test.responses); got != test.want {
+				t.Fatalf("openAPITextNegotiationExempt(%q) = %t, want %t", test.operation, got, test.want)
+			}
+		})
+	}
 }
 
 func openAPIRouteClient() *http.Client {
@@ -1482,7 +1627,7 @@ func openAPICSRFToken(t *testing.T) string {
 	return ""
 }
 
-func submitContactAPIRequest(t *testing.T) *http.Response {
+func submitContactAPIRequest(t *testing.T, accept string) *http.Response {
 	t.Helper()
 	definition := openAPIRouteRequest(t, http.MethodGet, "/api/v1/server/contact", "", nil)
 	var response struct {
@@ -1528,7 +1673,7 @@ func submitContactAPIRequest(t *testing.T) *http.Response {
 	if err != nil {
 		t.Fatalf("building contact API fixture request: %v", err)
 	}
-	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Accept", accept)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("User-Agent", browserUserAgent)
 	request.Header.Set("Origin", canonicalE2EOrigin())
@@ -1872,6 +2017,9 @@ func TestSSRReferencedStaticAssetsAllLoad(t *testing.T) {
 
 func TestSSRCrawlFollowsEveryInternalLink(t *testing.T) {
 	queue := []string{"/"}
+	for _, page := range browserPagePathsForTest(t) {
+		queue = append(queue, resolveBrowserPagePath(t, page))
+	}
 	visited := map[string]bool{}
 	for len(queue) > 0 {
 		current := queue[0]
@@ -1900,6 +2048,14 @@ func TestSSRCrawlFollowsEveryInternalLink(t *testing.T) {
 		}
 		if body == "" {
 			continue
+		}
+		textStatus, textBody, textHeader := getBody(t, current, http.Header{"Accept": []string{"text/plain"}})
+		if textStatus != http.StatusOK {
+			t.Errorf("crawl: %s with Accept: text/plain returned %d: %s", current, textStatus, textBody)
+		} else if !strings.HasPrefix(strings.ToLower(textHeader.Get("Content-Type")), "text/plain") {
+			t.Errorf("crawl: %s with Accept: text/plain returned Content-Type %q", current, textHeader.Get("Content-Type"))
+		} else if regexp.MustCompile(`(?i)<(?:!doctype|/?(?:html|body|head)(?:[[:space:]>]))`).MatchString(textBody) {
+			t.Errorf("crawl: %s with Accept: text/plain returned HTML markup", current)
 		}
 		for _, match := range assetRefPattern.FindAllStringSubmatch(body, -1) {
 			next, ok := crawlableTarget(match[1])

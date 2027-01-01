@@ -18,7 +18,7 @@ func TestReadRFC2136TSIGFileBINDAndCertbot(t *testing.T) {
 		want                     map[string]string
 	}{
 		{
-			name: "BIND key",
+			name:     "BIND key",
 			filename: "bind.key",
 			contents: `key "acme.example." { algorithm hmac-sha512.; secret "bind-secret"; };`,
 			want: map[string]string{
@@ -27,7 +27,7 @@ func TestReadRFC2136TSIGFileBINDAndCertbot(t *testing.T) {
 			},
 		},
 		{
-			name: "certbot key",
+			name:     "certbot key",
 			filename: "certbot.conf",
 			contents: "# generated\ndns_rfc2136_server = ns.example.test\ndns_rfc2136_port = 5353\ndns_rfc2136_name = acme\ndns_rfc2136_secret = certbot-secret\ndns_rfc2136_algorithm = HMAC-SHA256\ndns_rfc2136_sign_query = True\nignored = value\n",
 			want: map[string]string{

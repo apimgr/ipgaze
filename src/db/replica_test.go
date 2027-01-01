@@ -80,6 +80,29 @@ func TestDatabaseMirrorReportsDegradedUntilFullSyncCompletes(t *testing.T) {
 	}
 	primary.replica = replica
 	t.Cleanup(replica.close)
+	schemaRows, err := replica.cache.QueryContext(context.Background(), `PRAGMA table_info(cache_state)`)
+	if err != nil {
+		t.Fatalf("read cache state schema: %v", err)
+	}
+	defer schemaRows.Close()
+	cacheStateColumns := make(map[string]bool)
+	for schemaRows.Next() {
+		var index, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := schemaRows.Scan(&index, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			t.Fatalf("scan cache state schema: %v", err)
+		}
+		cacheStateColumns[name] = true
+	}
+	if err := schemaRows.Err(); err != nil {
+		t.Fatalf("iterate cache state schema: %v", err)
+	}
+	for _, column := range []string{"dirty", "offline", "suppress_journal"} {
+		if !cacheStateColumns[column] {
+			t.Errorf("cache state schema is missing %q", column)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := replica.sync(ctx); err != nil {

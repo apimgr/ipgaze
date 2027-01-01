@@ -8,7 +8,7 @@ import (
 
 func TestPrepareServiceUninstallOrdersRunningEnabledService(t *testing.T) {
 	var calls []string
-	err := prepareServiceUninstall(StatusInfo{Installed: true, State: "running", AutoStart: "enabled"},
+	err := prepareServiceUninstall(SystemServiceStatusInfo{Installed: true, State: "running", AutoStart: "enabled"},
 		func() error { calls = append(calls, "stop"); return nil },
 		func() error { calls = append(calls, "disable"); return nil },
 	)
@@ -22,7 +22,7 @@ func TestPrepareServiceUninstallOrdersRunningEnabledService(t *testing.T) {
 
 func TestPrepareServiceUninstallSkipsStopForStoppedService(t *testing.T) {
 	var calls []string
-	err := prepareServiceUninstall(StatusInfo{Installed: true, State: "stopped", AutoStart: "disabled"},
+	err := prepareServiceUninstall(SystemServiceStatusInfo{Installed: true, State: "stopped", AutoStart: "disabled"},
 		func() error { calls = append(calls, "stop"); return nil },
 		func() error { calls = append(calls, "disable"); return nil },
 	)
@@ -36,7 +36,7 @@ func TestPrepareServiceUninstallSkipsStopForStoppedService(t *testing.T) {
 
 func TestPrepareServiceUninstallStopsRunningAndDisablesService(t *testing.T) {
 	var calls []string
-	err := prepareServiceUninstall(StatusInfo{Installed: true, State: "running", AutoStart: "disabled"},
+	err := prepareServiceUninstall(SystemServiceStatusInfo{Installed: true, State: "running", AutoStart: "disabled"},
 		func() error { calls = append(calls, "stop"); return nil },
 		func() error { calls = append(calls, "disable"); return nil },
 	)
@@ -51,7 +51,7 @@ func TestPrepareServiceUninstallStopsRunningAndDisablesService(t *testing.T) {
 func TestPrepareServiceUninstallStopsBeforeReturningStopFailure(t *testing.T) {
 	wantErr := errors.New("stop failed")
 	disabled := false
-	err := prepareServiceUninstall(StatusInfo{Installed: true, State: "running", AutoStart: "enabled"},
+	err := prepareServiceUninstall(SystemServiceStatusInfo{Installed: true, State: "running", AutoStart: "enabled"},
 		func() error { return wantErr },
 		func() error { disabled = true; return nil },
 	)
@@ -65,7 +65,7 @@ func TestPrepareServiceUninstallStopsBeforeReturningStopFailure(t *testing.T) {
 
 func TestPrepareServiceUninstallAbortsOnDisableFailure(t *testing.T) {
 	wantErr := errors.New("disable failed")
-	err := prepareServiceUninstall(StatusInfo{Installed: true, State: "stopped", AutoStart: "enabled"},
+	err := prepareServiceUninstall(SystemServiceStatusInfo{Installed: true, State: "stopped", AutoStart: "enabled"},
 		func() error { t.Fatal("stop called for stopped service"); return nil },
 		func() error { return wantErr },
 	)
@@ -76,7 +76,7 @@ func TestPrepareServiceUninstallAbortsOnDisableFailure(t *testing.T) {
 
 func TestPrepareServiceUninstallSkipsMissingService(t *testing.T) {
 	calls := 0
-	err := prepareServiceUninstall(StatusInfo{Installed: false, State: "unknown", AutoStart: "unknown"},
+	err := prepareServiceUninstall(SystemServiceStatusInfo{Installed: false, State: "unknown", AutoStart: "unknown"},
 		func() error { calls++; return nil },
 		func() error { calls++; return nil },
 	)

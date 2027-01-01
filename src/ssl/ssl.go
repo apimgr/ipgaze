@@ -92,6 +92,36 @@ func NewSSLManager(cfg SSLManagerConfig) *SSLManager {
 	}
 }
 
+// HasValidCertificate reports whether the configured certificate or a
+// discovered certificate can serve one of the requested domains.
+func (m *SSLManager) HasValidCertificate(domains []string) bool {
+	if m == nil {
+		return false
+	}
+	if m.config.CertFile != "" {
+		keyFile := m.config.KeyFile
+		if keyFile == "" {
+			keyFile = m.config.CertFile
+		}
+		if pair, err := tls.LoadX509KeyPair(m.config.CertFile, keyFile); err == nil && len(pair.Certificate) > 0 {
+			leaf, parseErr := x509.ParseCertificate(pair.Certificate[0])
+			fqdn := ""
+			if len(domains) > 0 {
+				fqdn = domains[0]
+			}
+			if parseErr == nil && validateCertForFQDN(leaf, fqdn) == nil {
+				return true
+			}
+		}
+	}
+	fqdn := ""
+	if len(domains) > 0 {
+		fqdn = domains[0]
+	}
+	_, _, err := m.loadValidCertificate(domains, fqdn)
+	return err == nil
+}
+
 // UpdateLetsEncryptConfig applies hot-reloaded ACME settings without changing
 // the TLS listener settings, which require a process restart.
 func (m *SSLManager) UpdateLetsEncryptConfig(cfg LetsEncryptConfig, encryptionKey string) {
@@ -128,11 +158,15 @@ func (m *SSLManager) GetTLSConfig(domains []string) (*tls.Config, error) {
 		return nil, nil
 	}
 	m.domains = append([]string(nil), domains...)
-	if (m.config.CertFile == "") != (m.config.KeyFile == "") {
-		return nil, fmt.Errorf("both explicit TLS certificate and key paths must be configured")
+	if m.config.CertFile == "" && m.config.KeyFile != "" {
+		return nil, fmt.Errorf("ssl.key requires ssl.cert")
 	}
 	if m.config.CertFile != "" {
-		tlsCert, err := tls.LoadX509KeyPair(m.config.CertFile, m.config.KeyFile)
+		keyFile := m.config.KeyFile
+		if keyFile == "" {
+			keyFile = m.config.CertFile
+		}
+		tlsCert, err := tls.LoadX509KeyPair(m.config.CertFile, keyFile)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load configured TLS certificate: %w", err)
 		}
@@ -424,15 +458,19 @@ func (m *SSLManager) setChallengeProvider(client *lego.Client) (func(), error) {
 // persisted — callers use it immediately and let it fall out of scope.
 func (m *SSLManager) decryptDNSCredentials() (map[string]string, error) {
 	if len(m.config.LetsEncrypt.DNSCredentials) == 0 {
-		return nil, fmt.Errorf("dns-01 challenge selected but no dns_credentials configured")
+		return nil, fmt.Errorf("dns-01 challenge selected but no DNS credentials configured")
 	}
 	keyText := strings.TrimSpace(m.config.EncryptionKey)
 	key, err := base64.StdEncoding.DecodeString(keyText)
 	if err != nil || len(key) != 32 {
-		return nil, fmt.Errorf("security.encryption_key is not configured; cannot decrypt dns_credentials")
+		return nil, fmt.Errorf("security.encryption_key is not configured; cannot decrypt DNS credentials")
 	}
 	credentials := make(map[string]string, len(m.config.LetsEncrypt.DNSCredentials))
 	for name, value := range m.config.LetsEncrypt.DNSCredentials {
+		if name == "DNSUPDATE_TSIG_FILE" || name == "RFC2136_TSIG_FILE" {
+			credentials[name] = value
+			continue
+		}
 		if !strings.HasPrefix(value, "enc:v1:") {
 			return nil, fmt.Errorf("dns credential %s is not encrypted", name)
 		}
@@ -467,7 +505,7 @@ func (m *SSLManager) ValidateDNSCredentials() error {
 func (m *SSLManager) dnsProvider() (challenge.Provider, error) {
 	name := strings.TrimSpace(m.config.LetsEncrypt.DNSProvider)
 	if name == "" {
-		return nil, fmt.Errorf("dns-01 challenge selected but no dns_provider configured")
+		return nil, fmt.Errorf("dns-01 challenge selected but no DNS provider configured")
 	}
 	if strings.EqualFold(name, "dnsupdate") {
 		name = "rfc2136"
@@ -688,17 +726,10 @@ func (m *SSLManager) loadRegistration() *acme.ExtendedAccount {
 	if err := json.Unmarshal(data, &reg); err != nil {
 		return nil
 	}
-	if reg.Location != "" {
-		return &reg
-	}
-	var legacy struct {
-		Body acme.Account `json:"body"`
-		URI  string       `json:"uri"`
-	}
-	if err := json.Unmarshal(data, &legacy); err != nil || legacy.URI == "" {
+	if reg.Location == "" {
 		return nil
 	}
-	return &acme.ExtendedAccount{Account: legacy.Body, Location: legacy.URI}
+	return &reg
 }
 
 // saveRegistration persists the ACME registration resource for reuse across renewals.
@@ -985,11 +1016,11 @@ func (cs *ChallengeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) boo
 func ParseChallenge(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	switch s {
-	case "http-01", "http01", "http":
+	case "http-01":
 		return "http-01"
-	case "tls-alpn-01", "tlsalpn01", "tls-alpn", "tls":
+	case "tls-alpn-01":
 		return "tls-alpn-01"
-	case "dns-01", "dns01", "dns":
+	case "dns-01":
 		return "dns-01"
 	default:
 		return "http-01"

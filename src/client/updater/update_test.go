@@ -299,6 +299,72 @@ func TestCheckWritable_MissingFile(t *testing.T) {
 	}
 }
 
+func TestStageBinaryUsesInstalledDirectoryAndMode(t *testing.T) {
+	dir := t.TempDir()
+	currentPath := filepath.Join(dir, "ipgaze-cli")
+	verifiedPath := filepath.Join(t.TempDir(), "cli.update.tmp")
+	want := []byte("verified update contents")
+	if err := os.WriteFile(currentPath, []byte("current binary"), 0o751); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(verifiedPath, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stagedPath, err := stageBinary(currentPath, verifiedPath)
+	if err != nil {
+		t.Fatalf("stageBinary: %v", err)
+	}
+	if filepath.Dir(stagedPath) != dir || filepath.Base(stagedPath) != ".ipgaze-cli.new" {
+		t.Fatalf("staged path = %q, want same-directory .ipgaze-cli.new", stagedPath)
+	}
+	got, err := os.ReadFile(stagedPath)
+	if err != nil {
+		t.Fatalf("read staged binary: %v", err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("staged contents = %q, want %q", got, want)
+	}
+	info, err := os.Stat(stagedPath)
+	if err != nil {
+		t.Fatalf("stat staged binary: %v", err)
+	}
+	installedInfo, err := os.Stat(currentPath)
+	if err != nil {
+		t.Fatalf("stat installed binary: %v", err)
+	}
+	if gotMode, wantMode := info.Mode().Perm(), installedInfo.Mode().Perm(); gotMode != wantMode {
+		t.Fatalf("staged permissions = %04o, want installed mode %04o", gotMode, wantMode)
+	}
+}
+
+func TestStageBinaryDoesNotOverwriteExistingStagingPath(t *testing.T) {
+	dir := t.TempDir()
+	currentPath := filepath.Join(dir, "ipgaze-cli")
+	verifiedPath := filepath.Join(t.TempDir(), "cli.update.tmp")
+	stagedPath := filepath.Join(dir, ".ipgaze-cli.new")
+	if err := os.WriteFile(currentPath, []byte("current binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(verifiedPath, []byte("verified update"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stagedPath, []byte("existing staged file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := stageBinary(currentPath, verifiedPath); err == nil {
+		t.Fatal("stageBinary succeeded with an existing staging path")
+	}
+	got, err := os.ReadFile(stagedPath)
+	if err != nil {
+		t.Fatalf("read existing staged file: %v", err)
+	}
+	if string(got) != "existing staged file" {
+		t.Fatalf("existing staged contents changed to %q", got)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // CheckForUpdates — uses httptest.NewServer via api.NewAPIClient
 // ---------------------------------------------------------------------------

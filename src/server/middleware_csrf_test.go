@@ -98,6 +98,32 @@ func TestCSRFMiddleware_SafeMethods_SetsCookie(t *testing.T) {
 	}
 }
 
+func TestCSRFMiddleware_GetRefreshesValidCookieWithoutRotatingToken(t *testing.T) {
+	cfg := csrfTestConfig()
+	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	token := mustGenerateTestCSRFToken(t, cfg, "")
+	request := httptest.NewRequest(http.MethodGet, "/test", nil)
+	request.AddCookie(&http.Cookie{Name: cfg.CookieName, Value: token})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	cookies := response.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("GET refreshed %d cookies, want 1 CSRF cookie", len(cookies))
+	}
+	if cookies[0].Value != token {
+		t.Fatalf("GET rotated valid CSRF token: got %q, want existing token", cookies[0].Value)
+	}
+	if cookies[0].MaxAge != 30*24*60*60 {
+		t.Fatalf("CSRF cookie MaxAge = %d, want 30 days", cookies[0].MaxAge)
+	}
+	if cookies[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("CSRF cookie SameSite = %d, want Lax", cookies[0].SameSite)
+	}
+}
+
 func TestCSRFMiddleware_HeadDoesNotSetOrRefreshCookie(t *testing.T) {
 	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -549,7 +575,7 @@ func TestHasBearerAuth(t *testing.T) {
 
 func TestGetCSRFToken(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: "test-token-123"})
+	req.AddCookie(&http.Cookie{Name: "ipgaze_csrf", Value: "test-token-123"})
 
 	token := GetCSRFToken(req, "")
 	if token != "test-token-123" {
@@ -692,7 +718,7 @@ func TestCSRFMiddleware_APIClassPOSTsReachTheirHandlersWithoutCookies(t *testing
 				t.Fatalf("API POST status = %d, want handler response 204", response.Code)
 			}
 			for _, cookie := range response.Result().Cookies() {
-				if cookie.Name == "csrf_token" {
+				if cookie.Name == csrfTestConfig().CookieName {
 					t.Fatal("API POST received a browser-only CSRF cookie")
 				}
 			}
@@ -708,7 +734,7 @@ func TestCSRFMiddleware_APIGetDoesNotIssueCSRFCookie(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	for _, cookie := range response.Result().Cookies() {
-		if cookie.Name == "csrf_token" {
+		if cookie.Name == csrfTestConfig().CookieName {
 			t.Fatal("API GET received a browser-only CSRF cookie")
 		}
 	}

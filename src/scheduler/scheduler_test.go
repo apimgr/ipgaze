@@ -160,6 +160,92 @@ func TestStop_Idempotent(t *testing.T) {
 	s.Stop()
 }
 
+func TestStopCancelsRunningTaskWithoutRecordingFailure(t *testing.T) {
+	s := newTestScheduler(t)
+	s.taskGracePeriod = 20 * time.Millisecond
+	started := make(chan struct{})
+	var failures atomic.Int32
+	s.OnFailure = func(*Task, error) { failures.Add(1) }
+	task := runningTask("shutdown-running", "Shutdown running", "@every 1h", func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if err := s.AddTask(task); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := s.RunNow(task.ID); err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("task did not start")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		s.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("Stop did not cancel the running task promptly")
+	}
+	if got := failures.Load(); got != 0 {
+		t.Fatalf("failure callback count = %d, want 0 for an interrupted task", got)
+	}
+}
+
+func TestStopCancelsRetryDelay(t *testing.T) {
+	s := newTestScheduler(t)
+	s.taskGracePeriod = 20 * time.Millisecond
+	firstAttempt := make(chan struct{})
+	var calls atomic.Int32
+	task := &Task{
+		ID: "shutdown-retry", Name: "Shutdown retry", Schedule: "@every 1h", Enabled: true,
+		RetryOnFail: true, RetryDelay: time.Hour,
+		Fn: func(context.Context) error {
+			if calls.Add(1) == 1 {
+				close(firstAttempt)
+			}
+			return errors.New("temporary failure")
+		},
+	}
+	if err := s.AddTask(task); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := s.RunNow(task.ID); err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	select {
+	case <-firstAttempt:
+	case <-time.After(time.Second):
+		t.Fatal("first task attempt did not start")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		s.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("Stop did not cancel the retry delay promptly")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("task executions = %d, want no retry after shutdown", got)
+	}
+}
+
 // --- AddTask ---------------------------------------------------------------
 
 func TestAddTask_HappyPath(t *testing.T) {
@@ -609,6 +695,34 @@ func TestRunTaskRetriesFailuresThenSucceeds(t *testing.T) {
 	s.runTask(task)
 	if got := calls.Load(); got != 4 {
 		t.Fatalf("task executions = %d, want initial attempt plus three retries", got)
+	}
+}
+
+func TestRunTaskRetryGetsFreshDeadlineAfterDelay(t *testing.T) {
+	s := newTestScheduler(t)
+	var calls atomic.Int32
+	started := time.Now()
+	task := &Task{
+		ID: "retry-deadline", Name: "Retry deadline", Schedule: "@daily", Enabled: true,
+		Timeout: 20 * time.Millisecond, RetryOnFail: true, RetryDelay: 30 * time.Millisecond,
+		Fn: func(ctx context.Context) error {
+			if calls.Add(1) == 1 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) < 10*time.Millisecond {
+				return errors.New("retry did not receive a fresh deadline")
+			}
+			return nil
+		},
+	}
+	s.runTask(task)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("task executions = %d, want initial attempt and retry", got)
+	}
+	if elapsed := time.Since(started); elapsed < 45*time.Millisecond {
+		t.Fatalf("task completed in %s, want the timeout and separate retry delay", elapsed)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -337,6 +336,16 @@ func GetAllDirs(projectName string) Directories {
 	}
 }
 
+// GetPlatformDirectories returns application paths before environment or
+// configuration overrides are applied.
+func GetPlatformDirectories(projectName string) Directories {
+	configDir, dataDir, logsDir, cacheDir, pidFile, sslDir, securityDir, dbDir, backupDir := getFullDirs(projectName, false)
+	return Directories{
+		Config: configDir, Data: dataDir, Logs: logsDir, Cache: cacheDir,
+		PID: pidFile, SSL: sslDir, Security: securityDir, DB: dbDir, Backup: backupDir,
+	}
+}
+
 // testForceNonContainer overrides container detection when set to true.
 // It is only intended for use in unit tests.
 var testForceNonContainer bool
@@ -388,6 +397,14 @@ func getFullDirs(projectName string, applyEnvironment bool) (configDir, dataDir,
 	}
 
 	return
+}
+
+func userHomeDirectory() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "."
+	}
+	return home
 }
 
 // rootDirs returns OS-specific directories for a privileged (root/admin) process.
@@ -568,87 +585,10 @@ func userDirs(goos, projectName, homeDir string) (configDir, dataDir, logsDir, c
 	return
 }
 
-// GetDefaultDirs returns OS-specific default directories based on privileges (legacy)
-// Uses {org}/{name} structure: /etc/apimgr/ipgaze/, ~/.config/apimgr/ipgaze/
+// GetDefaultDirs returns the configured config, data and log directories.
 func GetDefaultDirs(projectName string) (configDir, dataDir, logsDir string) {
 	config, data, logs, _, _, _, _, _, _ := GetFullDirs(projectName)
 	return config, data, logs
-}
-
-// GetDefaultDirsLegacy returns OS-specific default directories based on privileges
-// Deprecated: Use GetFullDirs instead
-func GetDefaultDirsLegacy(projectName string) (configDir, dataDir, logsDir string) {
-	// Elevation is locked at process start, never re-derived from the live EUID.
-	if isElevated() {
-		configDir, dataDir, logsDir = rootDirsLegacy(runtime.GOOS, projectName)
-	} else {
-		configDir, dataDir, logsDir = userDirsLegacy(runtime.GOOS, projectName, userHomeDirectory())
-	}
-
-	return configDir, dataDir, logsDir
-}
-
-// rootDirsLegacy returns legacy OS-specific directories for a privileged process.
-func userHomeDirectory() string {
-	if runtime.GOOS == "windows" {
-		if home := os.Getenv("USERPROFILE"); home != "" {
-			return home
-		}
-	} else if home := os.Getenv("HOME"); home != "" {
-		return home
-	}
-	currentUser, err := user.Current()
-	if err == nil {
-		return currentUser.HomeDir
-	}
-	return ""
-}
-
-func rootDirsLegacy(goos, projectName string) (configDir, dataDir, logsDir string) {
-	switch goos {
-	case "windows":
-		programData := os.Getenv("ProgramData")
-		if programData == "" {
-			programData = "C:\\ProgramData"
-		}
-		configDir = filepath.Join(programData, OrgName, projectName)
-		dataDir = filepath.Join(programData, OrgName, projectName, "data")
-		logsDir = filepath.Join(programData, OrgName, projectName, "logs")
-	// Linux, BSD, macOS
-	default:
-		configDir = filepath.Join("/etc", OrgName, projectName)
-		dataDir = filepath.Join("/var/lib", OrgName, projectName)
-		logsDir = filepath.Join("/var/log", OrgName, projectName)
-	}
-	return
-}
-
-// userDirsLegacy returns legacy OS-specific directories for an unprivileged user process.
-func userDirsLegacy(goos, projectName, homeDir string) (configDir, dataDir, logsDir string) {
-	switch goos {
-	case "windows":
-		appData := os.Getenv("APPDATA")
-		if appData == "" {
-			appData = filepath.Join(homeDir, "AppData", "Roaming")
-		}
-		localAppData := os.Getenv("LOCALAPPDATA")
-		if localAppData == "" {
-			localAppData = filepath.Join(homeDir, "AppData", "Local")
-		}
-		configDir = filepath.Join(appData, OrgName, projectName)
-		dataDir = filepath.Join(localAppData, OrgName, projectName)
-		logsDir = filepath.Join(localAppData, OrgName, projectName, "logs")
-	case "darwin":
-		configDir = filepath.Join(homeDir, ".config", OrgName, projectName)
-		dataDir = filepath.Join(homeDir, ".local", "share", OrgName, projectName)
-		logsDir = filepath.Join(homeDir, ".local", "share", OrgName, projectName, "logs")
-	// Linux, BSD use fixed home-relative paths from PART 4.
-	default:
-		configDir = filepath.Join(homeDir, ".config", OrgName, projectName)
-		dataDir = filepath.Join(homeDir, ".local", "share", OrgName, projectName)
-		logsDir = filepath.Join(homeDir, ".local", "share", OrgName, projectName, "logs")
-	}
-	return
 }
 
 // EnsureDirectories creates all required directories with mode-appropriate

@@ -1,4 +1,4 @@
-# nginx proxy address - http://172.17.0.1:64580
+# nginx proxy address - use the address from `docker compose port ipgaze 80`
 # ipgaze - IP address lookup and geolocation service
 #
 # ipgaze - Production Docker Compose
@@ -48,8 +48,10 @@ services:
       - './volumes/config:/config:z'
       - './volumes/data:/data:z'
     ports:
-      # Override with an unused 64xxx port when the example default is occupied.
-      - '172.17.0.1:${IPGAZE_HOST_PORT:-64580}:80'
+      - target: 80
+        published: "${IPGAZE_HOST_PORT:-64000-64999}"
+        host_ip: 172.17.0.1
+        protocol: tcp
     healthcheck:
       test: ['CMD', '/usr/local/bin/ipgaze', '--status']
       interval: 10s

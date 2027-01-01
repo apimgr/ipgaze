@@ -68,7 +68,7 @@ func TestParseByteSizeRejectsOverflow(t *testing.T) {
 
 func TestCompressionMiddlewareNegotiatesBrotliAndGzip(t *testing.T) {
 	const body = "compressed response content repeated for useful compression"
-	cfg := config.CompressionConfig{Enabled: true, Level: 5, Types: []string{"text/plain"}}
+	cfg := config.CompressionConfig{Level: 5}
 	tests := []struct {
 		name       string
 		accept     string
@@ -124,5 +124,23 @@ func TestCompressionMiddlewareNegotiatesBrotliAndGzip(t *testing.T) {
 				t.Fatalf("decoded body = %q, want %q", decoded, body)
 			}
 		})
+	}
+}
+
+func TestCompressionMiddlewareLevelZeroLeavesResponseUncompressed(t *testing.T) {
+	const body = "compression is disabled"
+	handler := CompressionMiddleware(config.CompressionConfig{Level: 0})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, body)
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Accept-Encoding", "br, gzip")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if got := response.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("Content-Encoding = %q, want empty", got)
+	}
+	if got := response.Body.String(); got != body {
+		t.Fatalf("body = %q, want %q", got, body)
 	}
 }

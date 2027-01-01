@@ -14,6 +14,14 @@ import (
 func TestCleanupDiskPressureAppliesLogTempAndBackupRetention(t *testing.T) {
 	now := time.Now().UTC()
 	logDir := t.TempDir()
+	oldDir := filepath.Join(logDir, "old")
+	auditDir := filepath.Join(logDir, "audit")
+	if err := os.MkdirAll(oldDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(auditDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	backupDir := t.TempDir()
 	cacheDir := t.TempDir()
 
@@ -27,12 +35,14 @@ func TestCleanupDiskPressureAppliesLogTempAndBackupRetention(t *testing.T) {
 		}
 	}
 
-	oldLog := filepath.Join(logDir, "access-20260101-010101.log")
+	oldLog := filepath.Join(oldDir, "access.log.2026-01-01")
 	activeLog := filepath.Join(logDir, "server.log")
-	recentLog := filepath.Join(logDir, "server-20260101-010102.log.gz")
+	recentLog := filepath.Join(oldDir, "server.log.2026-01-01.gz")
+	auditArchive := filepath.Join(auditDir, "audit.log.2026-01-01.gz")
 	writeFile(oldLog, "old-log", now.Add(-8*24*time.Hour))
 	writeFile(activeLog, "active-log", now.Add(-30*24*time.Hour))
 	writeFile(recentLog, "recent-log", now.Add(-time.Hour))
+	writeFile(auditArchive, "audit-records", now.Add(-30*24*time.Hour))
 
 	oldBackup := filepath.Join(backupDir, "ipgaze_backup_2026-01-01.tar.gz")
 	newBackup := filepath.Join(backupDir, "ipgaze_backup_2026-01-02.tar.gz")
@@ -46,7 +56,7 @@ func TestCleanupDiskPressureAppliesLogTempAndBackupRetention(t *testing.T) {
 	oldTemp := filepath.Join(tempRoot, "ipgaze-payload")
 	writeFile(oldTemp, "old-temp", now.Add(-25*time.Hour))
 
-	freed, err := cleanupDiskPressure(logDir, cacheDir, backupDir, 7, config.BackupRetentionConfig{MaxBackups: 1}, "", nil, now)
+	freed, err := cleanupDiskPressure(logDir, cacheDir, backupDir, 7, config.BackupRetentionConfig{Daily: 1}, "", nil, now)
 	if err != nil {
 		t.Fatalf("cleanupDiskPressure: %v", err)
 	}
@@ -58,7 +68,7 @@ func TestCleanupDiskPressureAppliesLogTempAndBackupRetention(t *testing.T) {
 			t.Errorf("expired file %q remains; err=%v", path, err)
 		}
 	}
-	for _, path := range []string{activeLog, recentLog, newBackup} {
+	for _, path := range []string{activeLog, recentLog, auditArchive, newBackup} {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("retained file %q is missing: %v", path, err)
 		}
@@ -70,10 +80,12 @@ func TestIsRotatedLogName(t *testing.T) {
 		name string
 		want bool
 	}{
-		{name: "access-20260101-010101.log", want: true},
-		{name: "audit-20260101-010101.log.gz", want: true},
+		{name: "access.log.2026-01-01", want: true},
+		{name: "audit.log.2026-01-01.1.gz", want: true},
+		{name: "maillog.2026-01-01.gz", want: true},
 		{name: "server.log", want: false},
-		{name: "server-20260101.log", want: false},
+		{name: "server.log.2026-01-01.1", want: true},
+		{name: "server.log.bad", want: false},
 		{name: "notes-20260101-010101.txt", want: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -96,9 +108,13 @@ func TestAuditMirrorRetentionDaysUsesAuditKeepAndComplianceFloor(t *testing.T) {
 		{name: "count uses ninety days", keep: "5", wantDays: 90},
 		{name: "age days", keep: "14d", wantDays: 14},
 		{name: "age weeks", keep: "8w", wantDays: 56},
-		{name: "age months", keep: "6m", wantDays: 180},
+		{name: "age minutes", keep: "30m", wantDays: 1},
+		{name: "single m suffix is minutes, not months", keep: "6m", wantDays: 1},
+		{name: "age months", keep: "6mo", wantDays: 180},
+		{name: "age years", keep: "1y", wantDays: 365},
 		{name: "compliance floor", keep: "14d", minimumMonths: 12, wantDays: 360},
 		{name: "forever", keep: "forever", wantForever: true},
+		{name: "legacy always is not an alias", keep: "always", wantDays: 90},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := config.DefaultConfig()

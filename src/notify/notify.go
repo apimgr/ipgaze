@@ -208,7 +208,8 @@ func postBytesWithHeaders(ctx context.Context, rawURL string, body []byte, conte
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// Drain the body so the connection can be reused; a drain error is not actionable here.
-	io.Copy(io.Discard, resp.Body) //nolint:errcheck
+	//nolint:errcheck
+	io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return &WebhookHTTPError{StatusCode: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
 	}

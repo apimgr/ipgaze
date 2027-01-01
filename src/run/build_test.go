@@ -200,7 +200,7 @@ func TestConfiguredDirectoriesUsesDataAndLogDirConfigFallback(t *testing.T) {
 	if err := os.MkdirAll(configPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	configContent := "data:\n  dir: " + dataPath + "\nlog:\n  dir: " + logPath + "\n"
+	configContent := "data:\n  dir: " + dataPath + "\nlogging:\n  dir: " + logPath + "\n"
 	if err := os.WriteFile(filepath.Join(configPath, "server.yml"), []byte(configContent), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -340,15 +340,15 @@ func TestDataAndLogDirectoryOverridesShadowConfiguredValues(t *testing.T) {
 	t.Setenv("LOG_DIR", "")
 	*dataDir, *logDirFlag = "/flag/data", "/flag/log"
 	shadowed := shadowedConfigPathsForFlags(map[string]bool{"data": true, "log": true})
-	if !containsConfigPath(shadowed, "data.dir") || !containsConfigPath(shadowed, "log.dir") {
-		t.Fatal("directory flags did not shadow data.dir and log.dir")
+	if !containsConfigPath(shadowed, "data.dir") || !containsConfigPath(shadowed, "logging.dir") {
+		t.Fatal("directory flags did not shadow data.dir and logging.dir")
 	}
 	*dataDir, *logDirFlag = "", ""
 	t.Setenv("DATA_DIR", "/env/data")
 	t.Setenv("LOG_DIR", "/env/log")
 	shadowed = shadowedConfigPaths()
-	if !containsConfigPath(shadowed, "data.dir") || !containsConfigPath(shadowed, "log.dir") {
-		t.Fatal("directory environment variables did not shadow data.dir and log.dir")
+	if !containsConfigPath(shadowed, "data.dir") || !containsConfigPath(shadowed, "logging.dir") {
+		t.Fatal("directory environment variables did not shadow data.dir and logging.dir")
 	}
 }
 
@@ -381,30 +381,30 @@ func TestInvalidBaseURLFlagKeepsConfigFallback(t *testing.T) {
 	t.Cleanup(func() { baseurlFlag = oldBaseURL })
 
 	*baseurlFlag = "/../invalid"
-	if containsConfigPath(shadowedConfigPathsForFlags(map[string]bool{"baseurl": true}), "server.baseurl") {
-		t.Fatal("invalid --baseurl shadowed the configured server.baseurl fallback")
+	if containsConfigPath(shadowedConfigPathsForFlags(map[string]bool{"baseurl": true}), "server.base_path") {
+		t.Fatal("invalid --baseurl shadowed the configured server.base_path fallback")
 	}
 	*baseurlFlag = "/nested"
-	if !containsConfigPath(shadowedConfigPathsForFlags(map[string]bool{"baseurl": true}), "server.baseurl") {
-		t.Fatal("valid --baseurl did not shadow server.baseurl")
+	if !containsConfigPath(shadowedConfigPathsForFlags(map[string]bool{"baseurl": true}), "server.base_path") {
+		t.Fatal("valid --baseurl did not shadow server.base_path")
 	}
 }
 
 func TestApplyBaseURLOverrideUsesValidatedRuntimeValue(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.BaseURL = "/configured"
+	cfg.Server.BasePath = "/configured"
 	applyBaseURLOverride(cfg, true, "/runtime")
-	if cfg.Server.BaseURL != "/runtime" {
-		t.Fatalf("effective server.baseurl = %q, want /runtime", cfg.Server.BaseURL)
+	if cfg.Server.BasePath != "/runtime" {
+		t.Fatalf("effective server.base_path = %q, want /runtime", cfg.Server.BasePath)
 	}
 
 	applyBaseURLOverride(cfg, false, "/ignored")
-	if cfg.Server.BaseURL != "/runtime" {
-		t.Fatalf("implicit baseurl flag changed server.baseurl to %q", cfg.Server.BaseURL)
+	if cfg.Server.BasePath != "/runtime" {
+		t.Fatalf("implicit baseurl flag changed server.base_path to %q", cfg.Server.BasePath)
 	}
 	applyBaseURLOverride(cfg, true, "/../invalid")
-	if cfg.Server.BaseURL != "/runtime" {
-		t.Fatalf("invalid baseurl flag changed server.baseurl to %q", cfg.Server.BaseURL)
+	if cfg.Server.BasePath != "/runtime" {
+		t.Fatalf("invalid baseurl flag changed server.base_path to %q", cfg.Server.BasePath)
 	}
 }
 

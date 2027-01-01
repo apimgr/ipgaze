@@ -1,4 +1,4 @@
-# nginx proxy address - http://172.17.0.1:64580
+# Access the address printed by `docker compose port ipgaze 80`.
 # ipgaze - development
 #
 # ipgaze - Development Docker Compose
@@ -37,7 +37,9 @@ services:
       TZ: ${TZ:-America/New_York}
     ports:
       # Development: accessible from all interfaces, no 172.17.0.1 bind
-      - '64580:80'
+      - target: 80
+        published: "${IPGAZE_HOST_PORT:-64000-64999}"
+        protocol: tcp
     volumes:
       - './volumes/config:/config'
       - './volumes/data:/data'

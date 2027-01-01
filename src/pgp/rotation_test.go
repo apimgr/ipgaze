@@ -184,29 +184,6 @@ func TestCommittedRotationRecoversAfterPrivateRename(t *testing.T) {
 	}
 }
 
-func TestAdoptPublicKeyMetadataFromActiveKey(t *testing.T) {
-	store := openMemDB(t)
-	configDir := t.TempDir()
-	keypair, err := Generate("ipgaze", "security@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveKeypair(configDir, keypair, []byte("0123456789abcdef0123456789abcdef")); err != nil {
-		t.Fatal(err)
-	}
-	wantCreated, wantExpires, err := PublicKeyTimes(keypair.Entity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := AdoptPublicKeyMetadata(store, configDir); err != nil {
-		t.Fatal(err)
-	}
-	metadata, found, err := ReadRotationMetadata(store)
-	if err != nil || !found || metadata.Fingerprint != keypair.Fingerprint || !metadata.CreatedAt.Equal(wantCreated) || !metadata.ExpiresAt.Equal(wantExpires) {
-		t.Fatalf("adopted metadata = %+v, found=%t, err=%v", metadata, found, err)
-	}
-}
-
 func TestEncryptAndStoreSecurityReportUsesMetadataMatchedKey(t *testing.T) {
 	store := openMemDB(t)
 	configDir := t.TempDir()

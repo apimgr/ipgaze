@@ -1066,7 +1066,8 @@ func writeRateLimitedBody(w http.ResponseWriter, msg string) {
 	if err != nil {
 		return
 	}
-	w.Write(b) //nolint:errcheck
+	//nolint:errcheck
+	w.Write(b)
 }
 
 // getClientIP extracts the real client IP, honoring proxy headers only when the peer is trusted.

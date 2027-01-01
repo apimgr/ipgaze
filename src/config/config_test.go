@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -40,7 +41,7 @@ func writeTempYAML(t *testing.T, content string) string {
 }
 
 func TestCanonicalAPIAndSecretKeysAreRecognizedAndStripped(t *testing.T) {
-	for _, path := range []string{"page.contact.captcha_secret_key", "data.cve.api_key", "third_party.example.api_key"} {
+	for _, path := range []string{"page.contact.captcha_secret_key", "third_party.example.api_key"} {
 		if !isSecretConfigKey(path) {
 			t.Errorf("%s is not recognized as a secret config key", path)
 		}
@@ -50,13 +51,47 @@ func TestCanonicalAPIAndSecretKeysAreRecognizedAndStripped(t *testing.T) {
 		}
 	}
 	var document yaml.Node
-	fixture := "page:\n  contact:\n    captcha_secret_key: private-captcha-key\ndata:\n  cve:\n    api_key: private-api-key\n"
+	fixture := "page:\n  contact:\n    captcha_secret_key: private-captcha-key\n"
 	if err := yaml.Unmarshal([]byte(fixture), &document); err != nil {
 		t.Fatalf("parse secret fixture: %v", err)
 	}
 	stripSecretConfigNodes(document.Content[0], "")
-	if findConfigNode(document.Content[0], "page.contact.captcha_secret_key") != nil || findConfigNode(document.Content[0], "data.cve.api_key") != nil {
+	if findConfigNode(document.Content[0], "page.contact.captcha_secret_key") != nil {
 		t.Fatal("canonical API and secret keys were left in the primary configuration")
+	}
+}
+
+func TestLoadConfigForResetIsReadOnlyAndUsesInitialConnectionEnvironment(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	t.Setenv("DATABASE_URL", "postgres://reset-db.example/ipgaze")
+	t.Setenv("CACHE_URL", "redis://reset-cache.example:6379/2")
+
+	cfg, err := LoadConfigForReset(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfigForReset() error = %v", err)
+	}
+	if cfg.Database.URL != "postgres://reset-db.example/ipgaze" || cfg.Cache.URL != "redis://reset-cache.example:6379/2" {
+		t.Fatalf("initial connections = db:%q cache:%q", cfg.Database.URL, cfg.Cache.URL)
+	}
+	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
+		t.Fatalf("read-only reset config created server.yml: stat error = %v", err)
+	}
+}
+
+func TestLoadConfigForResetIgnoresInitialEnvironmentWhenSavedConfigExists(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	configPath := writeTempYAML(t, "db:\n  url: postgres://saved-db.example/ipgaze\n")
+	t.Setenv("DATABASE_URL", "postgres://reset-db.example/ipgaze")
+
+	cfg, err := LoadConfigForReset(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfigForReset() error = %v", err)
+	}
+	if cfg.Database.URL != "postgres://saved-db.example/ipgaze" {
+		t.Fatalf("saved db.url = %q, want saved connection", cfg.Database.URL)
 	}
 }
 
@@ -91,6 +126,12 @@ func TestNormalizeLibSQLURLRemovesMalformedQueryWithoutLeakingValues(t *testing.
 
 func TestDefaultConfig_ServerDefaults(t *testing.T) {
 	cfg := DefaultConfig()
+	if !cfg.Logging.Compress {
+		t.Error("Logging.Compress: got false, want true")
+	}
+	if cfg.Server.Logging.Audit.Format != "ocsf" {
+		t.Errorf("Audit.Format: got %q, want ocsf", cfg.Server.Logging.Audit.Format)
+	}
 	if cfg.Server.SEO.TitleSeparator != " - " {
 		t.Errorf("SEO.TitleSeparator: got %q, want %q", cfg.Server.SEO.TitleSeparator, " - ")
 	}
@@ -123,11 +164,104 @@ func TestDefaultConfig_ServerDefaults(t *testing.T) {
 		t.Errorf("WebUI notification defaults = %+v, want top-right/3/5", got)
 	}
 	emailEvents := cfg.Notify.Email.Events
-	if emailEvents.IPBlocked || !emailEvents.UpdateFailed || !emailEvents.UpdateStaged {
+	if emailEvents.Has("ip_blocked") || !emailEvents.Has("update_failed") || !emailEvents.Has("update_staged") {
 		t.Errorf("email event defaults = %+v, want ip_blocked off and update failure/staging on", emailEvents)
 	}
 	if got := cfg.Database.Cache; got.Path != "{data_dir}/db/cache.db" || got.SyncInterval != "30s" || got.MaxAge != "1h" {
 		t.Errorf("database cache defaults = %+v, want auto-path/30s/1h", got)
+	}
+}
+
+func TestAuditLogFormatValidation(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "OCSF", value: "ocsf", want: "ocsf"},
+		{name: "CEF", value: "cef", want: "cef"},
+		{name: "uppercase format is rejected", value: "CEF", want: "ocsf"},
+		{name: "whitespace format is rejected", value: " cef ", want: "ocsf"},
+		{name: "unsupported format falls back", value: "json", want: "ocsf"},
+		{name: "empty format falls back", value: "", want: "ocsf"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Logging.AuditLog.Format = test.value
+			defaults := DefaultConfig()
+			validateConfigValues(cfg, defaults)
+			if got := cfg.Logging.AuditLog.Format; got != test.want {
+				t.Errorf("Audit.Format = %q, want %q", got, test.want)
+			}
+			if cfg.Server.Logging.Audit.Format != test.want {
+				t.Errorf("runtime Audit.Format = %q, want %q", cfg.Server.Logging.Audit.Format, test.want)
+			}
+		})
+	}
+}
+
+func TestCanonicalAuditLoggingKeys(t *testing.T) {
+	cfg, err := parseMergedConfig("server.yml", []byte("logging:\n  compress: false\n  audit_log:\n    format: cef\n"))
+	if err != nil {
+		t.Fatalf("parse canonical logging keys: %v", err)
+	}
+	if cfg.Logging.Compress {
+		t.Fatal("logging.compress = true, want false")
+	}
+	if cfg.Server.Logging.Audit.Format != "cef" {
+		t.Fatalf("audit format = %q, want cef", cfg.Server.Logging.Audit.Format)
+	}
+
+	legacyPath := writeTempYAML(t, "log:\n  audit:\n    type: cef\n    compress: false\n")
+	legacyBytes, err := os.ReadFile(legacyPath)
+	if err != nil {
+		t.Fatalf("read legacy config fixture: %v", err)
+	}
+	if _, err := readConfigSourceWithOverrides(legacyPath, nil); err != nil {
+		t.Fatalf("prune legacy audit keys: %v", err)
+	}
+	pruned, err := os.ReadFile(legacyPath)
+	if err != nil {
+		t.Fatalf("read pruned config fixture: %v", err)
+	}
+	if strings.Contains(string(pruned), "type:") || strings.Contains(string(pruned), "compress:") {
+		t.Fatalf("legacy audit keys remain in normalized config: %s", pruned)
+	}
+	backup, err := os.ReadFile(legacyPath + ".bak")
+	if err != nil {
+		t.Fatalf("read config backup: %v", err)
+	}
+	if !bytes.Equal(backup, legacyBytes) {
+		t.Fatal("config backup does not match the original bytes")
+	}
+
+	legacy, err := parseMergedConfig("server.yml", []byte("log:\n  audit:\n    type: cef\n    compress: false\n"))
+	if err != nil {
+		t.Fatalf("parse ignored legacy audit keys: %v", err)
+	}
+	if legacy.Server.Logging.Audit.Format != "ocsf" || !legacy.Logging.Compress {
+		t.Fatalf("legacy audit values applied: format=%q compress=%t", legacy.Server.Logging.Audit.Format, legacy.Logging.Compress)
+	}
+}
+
+func TestCanonicalNVDDataFeedConfiguration(t *testing.T) {
+	defaults := DefaultConfig()
+	if defaults.Data.NVD.URL != "https://nvd.nist.gov/feeds/json/cve/2.0" {
+		t.Fatalf("default data.nvd.url = %q", defaults.Data.NVD.URL)
+	}
+	cfg, err := parseMergedConfig("server.yml", []byte("data:\n  nvd:\n    url: https://mirror.example/nvd\n  trivy:\n    enabled: true\n    url: ghcr.io/aquasecurity/trivy-db:2\n"))
+	if err != nil {
+		t.Fatalf("parse canonical data sources: %v", err)
+	}
+	if cfg.Data.NVD.URL != "https://mirror.example/nvd" || cfg.Data.Trivy.URL != "ghcr.io/aquasecurity/trivy-db:2" || !cfg.Data.Trivy.Enabled {
+		t.Fatalf("canonical data source values were not applied: %+v", cfg.Data)
+	}
+	legacy, err := parseMergedConfig("server.yml", []byte("data:\n  cve:\n    source: https://legacy.example/cves\n    api_key: legacy-token\n"))
+	if err != nil {
+		t.Fatalf("parse ignored legacy CVE settings: %v", err)
+	}
+	if legacy.Data.NVD.URL != defaults.Data.NVD.URL {
+		t.Fatalf("legacy data.cve settings changed NVD URL to %q", legacy.Data.NVD.URL)
 	}
 }
 
@@ -194,14 +328,14 @@ func TestDefaultConfig_ScheduleDefaults(t *testing.T) {
 func TestValidateScheduleOverridesRestoreBuiltInDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Scheduler.GeoIPUpdate.Schedule = "@every 5s"
-	cfg.Scheduler.SSLRenewal.Schedule = "not a schedule"
+	cfg.Scheduler.CVEUpdate.Schedule = "not a schedule"
 	cfg.Scheduler.BlocklistUpdate.Schedule = "@hourly"
 	validateConfig(cfg)
 
 	if got := cfg.Scheduler.GeoIPUpdate.Schedule; got != "" {
 		t.Errorf("invalid @every override = %q, want empty built-in fallback", got)
 	}
-	if got := cfg.Scheduler.SSLRenewal.Schedule; got != "" {
+	if got := cfg.Scheduler.CVEUpdate.Schedule; got != "" {
 		t.Errorf("invalid cron override = %q, want empty built-in fallback", got)
 	}
 	if got := cfg.Scheduler.BlocklistUpdate.Schedule; got != "@hourly" {
@@ -223,44 +357,16 @@ func TestParseMergedConfigNormalizesBooleanAliasesInScheduler(t *testing.T) {
 	}
 }
 
-func TestValidateScheduleOverridesIgnoresUndocumentedTaskKeys(t *testing.T) {
-	cfg := DefaultConfig()
-	enabled := true
-	disabled := false
-	retry := true
-	cfg.Scheduler.DatabaseCheck.Enabled = &enabled
-	cfg.Scheduler.SSLRenewal.RetryOnFail = &retry
-	cfg.Scheduler.SSLRenewal.RetryDelay = "5m"
-	cfg.Scheduler.SSLRenewal.Enabled = &disabled
-	cfg.Scheduler.GeoIPUpdate.Enabled = &disabled
-	cfg.Scheduler.HealthProbe.Enabled = &disabled
-	cfg.Scheduler.HealthProbe.Schedule = "@every 45s"
-	cfg.Scheduler.CookieKeyRotation.Enabled = &disabled
-	cfg.Scheduler.CookieKeyRotation.Schedule = "@every 2h"
-	validateScheduleOverrides(&cfg.Scheduler.ScheduleTasksConfig)
-	if cfg.Scheduler.DatabaseCheck.Enabled != nil {
-		t.Error("database_check.enabled is not a documented scheduler key")
+func TestSchedulerConfigExposesOnlyDocumentedTaskSettings(t *testing.T) {
+	data, err := yaml.Marshal(ScheduleConfig{Timezone: "UTC"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if cfg.Scheduler.SSLRenewal.RetryOnFail != nil || cfg.Scheduler.SSLRenewal.RetryDelay != "" {
-		t.Error("ssl_renewal retry settings are not documented scheduler keys")
-	}
-	if cfg.Scheduler.SSLRenewal.Enabled == nil || !*cfg.Scheduler.SSLRenewal.Enabled {
-		t.Error("required ssl_renewal task cannot be disabled")
-	}
-	if cfg.Scheduler.GeoIPUpdate.Enabled == nil || *cfg.Scheduler.GeoIPUpdate.Enabled {
-		t.Error("skippable geoip_update task should retain the disabled override")
-	}
-	if cfg.Scheduler.HealthProbe.Enabled == nil || !*cfg.Scheduler.HealthProbe.Enabled {
-		t.Error("required health_probe task cannot be disabled")
-	}
-	if cfg.Scheduler.HealthProbe.Schedule != "@every 45s" {
-		t.Errorf("health_probe schedule = %q, want @every 45s", cfg.Scheduler.HealthProbe.Schedule)
-	}
-	if cfg.Scheduler.CookieKeyRotation.Enabled == nil || !*cfg.Scheduler.CookieKeyRotation.Enabled {
-		t.Error("required cookie_key_rotation task cannot be disabled")
-	}
-	if cfg.Scheduler.CookieKeyRotation.Schedule != "@every 2h" {
-		t.Errorf("cookie_key_rotation schedule = %q, want @every 2h", cfg.Scheduler.CookieKeyRotation.Schedule)
+	got := string(data)
+	for _, key := range []string{"ssl_renewal", "cookie_key_rotation", "keyserver_retry", "token_cleanup", "health_probe", "catch_up_window"} {
+		if strings.Contains(got, key) {
+			t.Errorf("scheduler config exposes unsupported key %q", key)
+		}
 	}
 }
 
@@ -321,19 +427,36 @@ func TestLoadRootTokenConfig(t *testing.T) {
 	}
 }
 
+func TestAuditEventFiltersAreIgnoredAndNotGenerated(t *testing.T) {
+	cfg, err := parseMergedConfig("server.yml", []byte("logging:\n  audit_log:\n    events:\n      configuration: false\n      security: false\n      backup: false\n      server: false\n"))
+	if err != nil {
+		t.Fatalf("parse obsolete audit event filters: %v", err)
+	}
+	generated := generateConfigYAML(cfg)
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(generated), &document); err != nil {
+		t.Fatalf("parse generated configuration: %v", err)
+	}
+	if findConfigNode(document.Content[0], "logging.audit_log.events") != nil || strings.Contains(generated, "configuration: false") {
+		t.Fatalf("generated config contains obsolete audit event filters:\n%s", generated)
+	}
+}
+
 func TestGeneratedConfigUsesCanonicalRootSections(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Server.Branding.Title = "Canonical title"
 	cfg.Server.Tor.Enabled = false
-	cfg.Server.SSL.Enabled = true
+	cfg.Server.SSL.Enabled = SSLModeTrue
 	cfg.Server.Pages.Contact.Enabled = false
 	cfg.Server.Logging.Access.Filename = "requests.log"
 	cfg.Server.Logging.Access.Format = "json"
+	cfg.Server.Logging.Audit.Format = "cef"
+	cfg.Logging.Compress = false
 	cfg.Server.Logging.Remote.Syslog.ForwardDebug = true
 	cfg.Server.Metrics.Loki.Debug = true
 	generated := generateConfigYAML(cfg)
 	for _, marker := range []string{
-		"\nmetrics:\n",
+		"\nmetric:\n",
 		"\nssl:\n",
 		"\ncontact:\n",
 		"\ntor:\n",
@@ -360,13 +483,13 @@ func TestGeneratedConfigUsesCanonicalRootSections(t *testing.T) {
 		t.Fatalf("parse generated canonical configuration: %v", err)
 	}
 	if parsed.Server.Branding.Title != cfg.Server.Branding.Title || parsed.Server.Tor.Enabled != cfg.Server.Tor.Enabled || parsed.Server.SSL.Enabled != cfg.Server.SSL.Enabled || parsed.Server.Pages.Contact.Enabled != cfg.Server.Pages.Contact.Enabled {
-		t.Fatalf("generated canonical values did not round-trip: branding=%q tor=%t ssl=%t contact=%t", parsed.Server.Branding.Title, parsed.Server.Tor.Enabled, parsed.Server.SSL.Enabled, parsed.Server.Pages.Contact.Enabled)
+		t.Fatalf("generated canonical values did not round-trip: branding=%q tor=%t ssl=%q contact=%t", parsed.Server.Branding.Title, parsed.Server.Tor.Enabled, parsed.Server.SSL.Enabled, parsed.Server.Pages.Contact.Enabled)
 	}
 	var generatedNode yaml.Node
 	if err := yaml.Unmarshal([]byte(generated), &generatedNode); err != nil {
 		t.Fatalf("parse generated canonical configuration: %v", err)
 	}
-	for _, legacy := range []string{"server.logs", "log.access.filename", "log.access.format", "log.remote"} {
+	for _, legacy := range []string{"log", "server.logs", "log.access.filename", "log.access.format", "log.audit.type", "log.audit.compress", "log.remote"} {
 		if findConfigNode(generatedNode.Content[0], legacy) != nil {
 			t.Errorf("generated config retains noncanonical logging path %s", legacy)
 		}
@@ -374,26 +497,40 @@ func TestGeneratedConfigUsesCanonicalRootSections(t *testing.T) {
 	if got := findConfigNode(generatedNode.Content[0], "tor.enabled"); got == nil || got.Value != "false" {
 		t.Fatalf("generated canonical tor.enabled = %v, want false", got)
 	}
-	for key, want := range map[string]string{"log.access.file": "requests.log", "log.access.type": "json", "log.syslog.forward_debug": "true", "metrics.loki.debug": "true"} {
+	for key, want := range map[string]string{"logging.access_log.file": "requests.log", "logging.access_log.format": "json", "logging.audit_log.format": "cef", "logging.compress": "false", "logging.syslog.debug": "true", "logging.protocol.smtp.delivery.file": "maillog", "metric.loki.debug": "true"} {
 		if got := findConfigNode(generatedNode.Content[0], key); got == nil || got.Value != want {
 			t.Errorf("generated canonical %s = %v, want %q", key, got, want)
 		}
 	}
 }
 
+func TestSSLModeDefaultsAndAcceptsCanonicalValues(t *testing.T) {
+	if got := DefaultConfig().Server.SSL.Enabled; got != SSLModeAuto {
+		t.Fatalf("default ssl.enabled = %q, want auto", got)
+	}
+	for _, mode := range []SSLMode{SSLModeAuto, SSLModeTrue, SSLModeFalse} {
+		parsed, err := parseMergedConfig("server.yml", []byte("ssl:\n  enabled: "+string(mode)+"\n"))
+		if err != nil {
+			t.Fatalf("parse ssl.enabled %q: %v", mode, err)
+		}
+		if parsed.Server.SSL.Enabled != mode {
+			t.Errorf("ssl.enabled %q parsed as %q", mode, parsed.Server.SSL.Enabled)
+		}
+	}
+}
+
 func TestGeneratedConfigKeepsCredentialsOutOfServerYAML(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Token = "operator-token-canary"
+	cfg.Server.OperatorToken = "operator-token-canary"
 	cfg.Database.Token = "database-token-canary"
 	cfg.Cache.Password = "cache-password-canary"
 	cfg.Server.Metrics.Auth.Tokens.Prometheus = "prometheus-token-canary"
 	cfg.Server.Pages.Contact.CaptchaSecretKey = "captcha-secret-canary"
-	cfg.Data.CVE.APIKey = "cve-api-key-canary"
-	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = map[string]string{"DNS_API_TOKEN": "dns-token-canary"}
+	cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values = map[string]string{"DNS_API_TOKEN": "dns-token-canary"}
 	generated := generateConfigYAML(cfg)
 	for _, secret := range []string{
 		"operator-token-canary", "database-token-canary", "cache-password-canary",
-		"prometheus-token-canary", "captcha-secret-canary", "cve-api-key-canary", "dns-token-canary",
+		"prometheus-token-canary", "captcha-secret-canary", "dns-token-canary",
 	} {
 		if strings.Contains(generated, secret) {
 			t.Errorf("generated server YAML contains secret value %q", secret)
@@ -404,8 +541,8 @@ func TestGeneratedConfigKeepsCredentialsOutOfServerYAML(t *testing.T) {
 		t.Fatalf("parse generated server YAML: %v", err)
 	}
 	for _, path := range []string{
-		"server.token", "db.token", "cache.password", "metrics.prometheus.token",
-		"page.contact.captcha_secret_key", "data.cve.api_key", "ssl.letsencrypt.dns_credentials",
+		"server.operator_token", "db.token", "db.cache.password", "metric.prometheus.token",
+		"page.contact.captcha_secret_key", "ssl.letsencrypt.dns.credentials",
 	} {
 		if findConfigNode(document.Content[0], path) != nil {
 			t.Errorf("generated server YAML contains secret key %s", path)
@@ -527,17 +664,16 @@ func TestDefaultConfig_MetricsDefaults(t *testing.T) {
 
 func TestCanonicalRootLogAndMetricsKeysDecode(t *testing.T) {
 	cfg := DefaultConfig()
-	input := []byte(`log:
+	input := []byte(`logging:
   level: warn
-  access:
-    type: json
+  access_log:
+    format: json
     file: requests.log
   syslog:
-    enabled: true
-    forward_debug: true
+    debug: true
     address: logs.example:6514
     transport: tls
-metrics:
+metric:
   enabled: true
   prometheus:
     token: prometheus-secret
@@ -546,10 +682,9 @@ metrics:
   loki:
     enabled: true
     debug: true
-    url: https://logs.example/loki/api/v1/push
-    token:
-      push: push-secret
-      pull: pull-secret
+    url: "https://logs.example/loki/api/v1/push"
+    push_token: push-secret
+    status_token: pull-secret
     tenant: tenant-a
     environment: production
 `)
@@ -574,23 +709,23 @@ metrics:
 func TestOmittedCanonicalLokiDebugPreservesMergedValue(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Server.Metrics.Loki.Debug = true
-	if err := yaml.Unmarshal([]byte("metrics:\n  loki:\n    enabled: false\n"), cfg); err != nil {
+	if err := yaml.Unmarshal([]byte("metric:\n  loki:\n    enabled: false\n"), cfg); err != nil {
 		t.Fatalf("decode canonical Loki settings without debug: %v", err)
 	}
 	if !cfg.Server.Metrics.Loki.Debug {
-		t.Fatal("omitted metrics.loki.debug overwrote a value from a lower configuration layer")
+		t.Fatal("omitted metric.loki.debug overwrote a value from a lower configuration layer")
 	}
-	if err := yaml.Unmarshal([]byte("metrics:\n  loki:\n    debug: false\n"), cfg); err != nil {
+	if err := yaml.Unmarshal([]byte("metric:\n  loki:\n    debug: false\n"), cfg); err != nil {
 		t.Fatalf("decode explicit canonical Loki debug setting: %v", err)
 	}
 	if cfg.Server.Metrics.Loki.Debug {
-		t.Fatal("explicit metrics.loki.debug=false did not override the lower configuration value")
+		t.Fatal("explicit metric.loki.debug=false did not override the lower configuration value")
 	}
 }
 
 func TestLokiOnlyAcceptsDeclaredRootKeys(t *testing.T) {
 	cfg := DefaultConfig()
-	input := []byte(`log:
+	input := []byte(`logging:
   remote:
     loki:
       enabled: true
@@ -598,7 +733,7 @@ func TestLokiOnlyAcceptsDeclaredRootKeys(t *testing.T) {
         type: basic
       labels:
         service: attacker-service
-metrics:
+metric:
   loki:
     service: attacker-service
     auth:
@@ -620,8 +755,8 @@ metrics:
 		t.Fatalf("decode generated config: %v", err)
 	}
 	for _, key := range []string{
-		"metrics.loki.service", "metrics.loki.auth.type", "metrics.loki.authentication", "metrics.loki.batch_size",
-		"metrics.loki.flush_interval", "metrics.loki.queue_capacity", "log.remote",
+		"metric.loki.service", "metric.loki.auth.type", "metric.loki.authentication", "metric.loki.batch_size",
+		"metric.loki.flush_interval", "metric.loki.queue_capacity", "log.remote",
 	} {
 		if findConfigNode(document.Content[0], key) != nil {
 			t.Errorf("generated config exposes noncanonical Loki key %s", key)
@@ -629,8 +764,8 @@ metrics:
 	}
 }
 
-func TestWarnUnknownConfigYAMLKeysUsesCanonicalMetricsSchema(t *testing.T) {
-	input := []byte(`metrics:
+func TestUnknownConfigYAMLKeysArePrunedFromCanonicalMetricsSchema(t *testing.T) {
+	input := []byte(`metric:
   enabled: true
   root:
     enabled: true
@@ -640,10 +775,9 @@ func TestWarnUnknownConfigYAMLKeysUsesCanonicalMetricsSchema(t *testing.T) {
   grafana:
     token: grafana-token
   loki:
-    url: https://logs.example/loki/api/v1/push
-    token:
-      push: push-token
-      pull: pull-token
+    url: "https://logs.example/loki/api/v1/push"
+    push_token: push-token
+    status_token: pull-token
     enabled: true
     debug: false
     tenant: tenant-a
@@ -663,96 +797,116 @@ func TestWarnUnknownConfigYAMLKeysUsesCanonicalMetricsSchema(t *testing.T) {
 	if err := yaml.Unmarshal(input, &document); err != nil {
 		t.Fatalf("parse metrics schema fixture: %v", err)
 	}
-	var output bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	warnUnknownConfigYAMLKeys(document.Content[0], "metrics-schema.yml")
-	if got := strings.Count(output.String(), "unknown configuration key ignored"); got != 2 {
-		t.Fatalf("unknown-key warning count = %d, want 2; output: %s", got, output.String())
+	if !pruneUnknownConfigYAMLKeys(document.Content[0], "metrics-schema.yml") {
+		t.Fatal("unknown metric keys were not pruned")
 	}
-	for _, key := range []string{"metrics.unknown_metrics_schema_probe", "metrics.loki.unknown_loki_schema_probe"} {
-		if !strings.Contains(output.String(), "key="+key) {
-			t.Errorf("missing warning for %s: %s", key, output.String())
+	pruned, err := yaml.Marshal(&document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"unknown_metrics_schema_probe", "unknown_loki_schema_probe"} {
+		if strings.Contains(string(pruned), key) {
+			t.Errorf("unknown key %s remained after pruning", key)
 		}
 	}
-	for _, key := range []string{"metrics.prometheus.token", "metrics.grafana.token", "metrics.loki.token.push", "metrics.loki.token.pull", "metrics.loki.environment"} {
-		if strings.Contains(output.String(), "key="+key) {
-			t.Errorf("canonical key %s was incorrectly warned as unknown: %s", key, output.String())
+	for _, key := range []string{"prometheus", "grafana", "push_token", "status_token", "environment"} {
+		if !strings.Contains(string(pruned), key) {
+			t.Errorf("canonical key %s was removed", key)
 		}
 	}
 }
 
-func TestWarnUnknownConfigYAMLKeysUsesCanonicalSyslogSchema(t *testing.T) {
-	input := []byte(`log:
+func TestUnknownConfigYAMLKeysArePrunedFromCanonicalSyslogSchema(t *testing.T) {
+	input := []byte(`logging:
   syslog:
-    enabled: true
-    forward_debug: false
     address: logs.example:6514
+    debug: false
     transport: tls
-    app_name: ipgaze
     facility: user
-    tls_verify_peer: true
-    tls_ca_file: /etc/ssl/certs/ca.pem
-    tls_client_cert_file: /etc/ssl/client.pem
-    tls_client_key_file: /etc/ssl/client.key
+    tls:
+      verify: true
+      ca: /etc/ssl/certs/ca.pem
+      cert: /etc/ssl/client.pem
+      key: /etc/ssl/client.key
     unknown_syslog_schema_probe: true
 `)
 	var document yaml.Node
 	if err := yaml.Unmarshal(input, &document); err != nil {
 		t.Fatalf("parse syslog schema fixture: %v", err)
 	}
-	var output bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	warnUnknownConfigYAMLKeys(document.Content[0], "syslog-schema.yml")
-	if got := strings.Count(output.String(), "unknown configuration key ignored"); got != 1 {
-		t.Fatalf("unknown-key warning count = %d, want 1; output: %s", got, output.String())
+	if !pruneUnknownConfigYAMLKeys(document.Content[0], "syslog-schema.yml") {
+		t.Fatal("unknown syslog key was not pruned")
 	}
-	if !strings.Contains(output.String(), "key=log.syslog.unknown_syslog_schema_probe") {
-		t.Fatalf("missing warning for unknown syslog key: %s", output.String())
+	pruned, err := yaml.Marshal(&document)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, key := range []string{
-		"log.syslog.enabled", "log.syslog.forward_debug", "log.syslog.tls_verify_peer",
-		"log.syslog.tls_ca_file", "log.syslog.tls_client_cert_file", "log.syslog.tls_client_key_file",
-	} {
-		if strings.Contains(output.String(), "key="+key) {
-			t.Errorf("canonical key %s was incorrectly warned as unknown: %s", key, output.String())
+	if strings.Contains(string(pruned), "unknown_syslog_schema_probe") {
+		t.Fatal("unknown syslog key remained after pruning")
+	}
+	for _, key := range []string{"debug", "verify", "ca", "cert", "key"} {
+		if !strings.Contains(string(pruned), key) {
+			t.Errorf("canonical syslog key %s was removed", key)
 		}
 	}
 }
 
-func TestWarnUnknownConfigYAMLKeysForContactEntriesAndDynamicWebhooks(t *testing.T) {
+func TestUnknownConfigYAMLKeysPruneUndeclaredContactWebhooks(t *testing.T) {
 	input := []byte(`contact:
   admin:
     email: admin@example.test
-    webhooks_telegram: https://hooks.example.test/telegram
-    webhooks_custom_transport: https://hooks.example.test/custom
+    webhooks_telegram: "https://hooks.example.test/telegram"
+    webhooks_custom_transport: "https://hooks.example.test/custom"
     unknown_contact_schema_probe: true
 `)
 	var document yaml.Node
 	if err := yaml.Unmarshal(input, &document); err != nil {
 		t.Fatalf("parse contact schema fixture: %v", err)
 	}
-	var output bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	warnUnknownConfigYAMLKeys(document.Content[0], "contact-schema.yml")
-	if got := strings.Count(output.String(), "unknown configuration key ignored"); got != 2 {
-		t.Fatalf("unknown-key warning count = %d, want 2; output: %s", got, output.String())
+	if !pruneUnknownConfigYAMLKeys(document.Content[0], "contact-schema.yml") {
+		t.Fatal("unknown contact keys were not pruned")
 	}
-	if !strings.Contains(output.String(), "key=contact.admin.unknown_contact_schema_probe") {
-		t.Fatalf("missing warning for unknown contact key: %s", output.String())
+	pruned, err := yaml.Marshal(&document)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "key=contact.admin.webhooks_custom_transport") {
-		t.Fatalf("missing warning for undeclared webhook transport: %s", output.String())
-	}
-	for _, key := range []string{"contact.admin.email", "contact.admin.webhooks_telegram"} {
-		if strings.Contains(output.String(), "key="+key) {
-			t.Errorf("canonical webhook key %s was incorrectly warned: %s", key, output.String())
+	for _, key := range []string{"unknown_contact_schema_probe", "webhooks_custom_transport"} {
+		if strings.Contains(string(pruned), key) {
+			t.Errorf("unknown key %s remained after pruning", key)
 		}
+	}
+	for _, key := range []string{"admin@example.test", "webhooks_telegram"} {
+		if !strings.Contains(string(pruned), key) {
+			t.Errorf("canonical contact key %s was removed", key)
+		}
+	}
+}
+
+func TestUnknownConfigKeysAreAtomicallyPrunedWithByteExactBackup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	original := []byte("# keep this comment\nserver:\n  port: 64123\n  fqdn: legacy.example.test\n  removed_setting: old\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfigSourceWithOverrides(path, nil); err != nil {
+		t.Fatalf("read config source: %v", err)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatalf("read config backup: %v", err)
+	}
+	if !bytes.Equal(backup, original) {
+		t.Fatalf("backup differs from original bytes: %q", backup)
+	}
+	updated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read pruned config: %v", err)
+	}
+	if strings.Contains(string(updated), "removed_setting") || strings.Contains(string(updated), "fqdn:") || !strings.Contains(string(updated), "# keep this comment") || !strings.Contains(string(updated), "port: 64123") {
+		t.Fatalf("pruned config did not preserve known settings and comments: %s", updated)
+	}
+	if info, err := os.Stat(path + ".bak"); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("backup permissions = %v, err %v; want 0600", info, err)
 	}
 }
 
@@ -789,7 +943,7 @@ func TestValidateLetsEncryptDomains(t *testing.T) {
 
 func TestValidateLetsEncryptChallenge(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.SSL.LetsEncrypt.Challenge = "  DNS01 "
+	cfg.Server.SSL.LetsEncrypt.Challenge = "  DNS-01 "
 	validateConfig(cfg)
 	if got := cfg.Server.SSL.LetsEncrypt.Challenge; got != "dns-01" {
 		t.Fatalf("challenge alias normalized to %q, want dns-01", got)
@@ -908,9 +1062,9 @@ func TestDefaultConfig_I18nDefaults(t *testing.T) {
 func TestValidateConfig_SMTPPortAndTLS(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Notify.Email.SMTP.Port = 65536
-	cfg.Notify.Email.SMTP.TLS = "plaintext"
+	cfg.Notify.Email.SMTP.TLS.Mode = "plaintext"
 	validateConfig(cfg)
-	if got := cfg.Notify.Email.SMTP; got.Port != 587 || got.TLS != "auto" {
+	if got := cfg.Notify.Email.SMTP; got.Port != 587 || got.TLS.Mode != "auto" {
 		t.Fatalf("invalid SMTP settings normalized to %+v, want port 587 and auto TLS", got)
 	}
 }
@@ -1191,13 +1345,13 @@ func TestValidateOperatorSecurityConfigPreservesInvalidOperatorToken(t *testing.
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := DefaultConfig()
-			cfg.Server.Token = test.token
+			cfg.Server.OperatorToken = test.token
 			err := validateOperatorSecurityConfig(cfg)
 			if err != nil {
 				t.Fatalf("token should not stop startup validation: %v", err)
 			}
-			if cfg.Server.Token != test.token {
-				t.Fatalf("token was changed to %q", cfg.Server.Token)
+			if cfg.Server.OperatorToken != test.token {
+				t.Fatalf("token was changed to %q", cfg.Server.OperatorToken)
 			}
 		})
 	}
@@ -1207,7 +1361,7 @@ func TestLoadConfigFromFileWithUnreadableSecretsFailsClosed(t *testing.T) {
 	resetGlobals()
 	path := writeTempYAML(t, "server:\n  port: '8080'\n")
 	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
-	malformed := "server:\n  token: 'adm_token-without-a-closing-quote\n"
+	malformed := "server:\n  operator_token: 'adm_token-without-a-closing-quote\n"
 	if err := os.WriteFile(secretPath, []byte(malformed), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1216,8 +1370,8 @@ func TestLoadConfigFromFileWithUnreadableSecretsFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfigFromFile rejected unreadable secrets: %v", err)
 	}
-	if cfg.Server.Token != "" {
-		t.Fatalf("operator token = %q, want unavailable", cfg.Server.Token)
+	if cfg.Server.OperatorToken != "" {
+		t.Fatalf("operator token = %q, want unavailable", cfg.Server.OperatorToken)
 	}
 	if !SecretsUnreadable() {
 		t.Fatal("unreadable secrets state was not recorded")
@@ -1231,22 +1385,39 @@ func TestLoadConfigFromFileWithUnreadableSecretsFailsClosed(t *testing.T) {
 	}
 }
 
+func TestLegacyServerTokenKeyIsNotLoadedAsOperatorToken(t *testing.T) {
+	resetGlobals()
+	path := writeTempYAML(t, "server: {}\n")
+	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
+	if err := os.WriteFile(secretPath, []byte("server:\n  token: legacy-token-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
+	}
+	if cfg.Server.OperatorToken != "" {
+		t.Fatalf("legacy token key populated operator token: %q", cfg.Server.OperatorToken)
+	}
+}
+
 func TestLoadConfigFromFilePreservesMalformedOperatorToken(t *testing.T) {
 	resetGlobals()
 	path := writeTempYAML(t, "server:\n  port: '8080'\n")
 	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
 	token := "adm_not-a-valid-token"
-	if err := os.WriteFile(secretPath, []byte("server:\n  token: "+token+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("server:\n  operator_token: "+token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := LoadConfigFromFile(path)
 	if err != nil {
 		t.Fatalf("LoadConfigFromFile rejected malformed operator token: %v", err)
 	}
-	if cfg.Server.Token != token {
-		t.Fatalf("operator token = %q, want preserved value", cfg.Server.Token)
+	if cfg.Server.OperatorToken != token {
+		t.Fatalf("operator token = %q, want preserved value", cfg.Server.OperatorToken)
 	}
-	if IsValidOperatorToken(cfg.Server.Token) {
+	if IsValidOperatorToken(cfg.Server.OperatorToken) {
 		t.Fatal("malformed operator token passed format validation")
 	}
 	if reasons := HealthDegradedReasons(); len(reasons) != 1 || reasons[0] != "server_token_invalid" {
@@ -1259,19 +1430,19 @@ func TestReloadWithUnreadableSecretsRetainsLastGoodCredentials(t *testing.T) {
 	path := writeTempYAML(t, "server:\n  port: '8080'\n")
 	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
 	token := "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
-	if err := os.WriteFile(secretPath, []byte("server:\n  token: "+token+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("server:\n  operator_token: "+token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadConfigFromFile(path); err != nil {
 		t.Fatalf("load initial configuration: %v", err)
 	}
-	if err := os.WriteFile(secretPath, []byte("server:\n  token: 'broken\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("server:\n  operator_token: 'broken\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := loadConfigFromFileForReload(path); err == nil {
 		t.Fatal("reload accepted unreadable secrets")
 	}
-	if got := Get().Server.Token; got != token {
+	if got := GetCurrentServerConfig().Server.OperatorToken; got != token {
 		t.Fatalf("active token after failed reload = %q, want previous credential", got)
 	}
 	if SecretsUnreadable() {
@@ -1358,6 +1529,43 @@ func TestDefaultConfig_CacheDefaults(t *testing.T) {
 	}
 }
 
+func TestCacheBackendUsesDatabaseCacheSettings(t *testing.T) {
+	cfg, err := parseMergedConfig("server.yml", []byte("cache:\n  dir: /cache/app\n  type: redis\ndb:\n  cache:\n    type: valkey\n    url: valkeys://cache.example:6379/2\n    tls:\n      mode: verify-full\n"))
+	if err != nil {
+		t.Fatalf("parse cache settings: %v", err)
+	}
+	if cfg.Cache.Dir != "/cache/app" || cfg.Cache.Type != "valkey" || cfg.Cache.URL != "valkeys://cache.example:6379/2" || cfg.Cache.TLSMode != "verify-full" {
+		t.Fatalf("runtime cache config = %+v", cfg.Cache)
+	}
+	generated := generateConfigYAML(cfg)
+	var generatedDocument yaml.Node
+	if err := yaml.Unmarshal([]byte(generated), &generatedDocument); err != nil {
+		t.Fatalf("parse generated config: %v", err)
+	}
+	root := generatedDocument.Content[0]
+	for path, want := range map[string]string{"cache.dir": "/cache/app", "db.cache.type": "valkey", "db.cache.tls.mode": "verify-full"} {
+		if node := findConfigNode(root, path); node == nil || node.Value != want {
+			t.Errorf("generated %s = %v, want %q", path, node, want)
+		}
+	}
+	if findConfigNode(root, "cache.type") != nil {
+		t.Fatal("generated config kept backend type under root cache")
+	}
+}
+
+func TestDatabaseConfigUsesCanonicalUserAndTLSKeysOnly(t *testing.T) {
+	cfg, err := parseMergedConfig("server.yml", []byte("db:\n  username: old-user\n  sslmode: require\n  ssl_ca: old-ca.pem\n  user: current-user\n  tls:\n    mode: verify-full\n    ca: current-ca.pem\n"))
+	if err != nil {
+		t.Fatalf("parse database settings: %v", err)
+	}
+	if cfg.Database.Username != "current-user" || cfg.Database.SSLMode != "verify-full" || cfg.Database.SSLCA != "current-ca.pem" {
+		t.Fatalf("canonical database settings = user:%q mode:%q ca:%q", cfg.Database.Username, cfg.Database.SSLMode, cfg.Database.SSLCA)
+	}
+	if strings.Contains(cfg.Database.Username, "old-user") || strings.Contains(cfg.Database.SSLCA, "old-ca") {
+		t.Fatal("legacy database keys were applied")
+	}
+}
+
 func TestDefaultConfig_RateLimitDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	rl := cfg.Limit
@@ -1417,11 +1625,11 @@ func TestValidateConfigReplacesInvalidRateLimitValues(t *testing.T) {
 
 func TestValidateBackupConfigUsesRootRetentionDefaults(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Backup.Retention.MaxBackups = 0
-	cfg.Backup.Retention.KeepWeekly = 53
-	cfg.Backup.Retention.KeepMonthly = -1
-	cfg.Backup.Retention.KeepYearly = 11
-	cfg.Backup.Retention.MaxTotalSize = "invalid"
+	cfg.Backup.Retention.Daily = 0
+	cfg.Backup.Retention.Weekly = 53
+	cfg.Backup.Retention.Monthly = -1
+	cfg.Backup.Retention.Yearly = 11
+	cfg.Backup.Retention.MaxSize = "invalid"
 	cfg.Backup.Encryption.Password = "configured"
 	validateConfig(cfg)
 	want := DefaultConfig().Backup
@@ -1430,6 +1638,35 @@ func TestValidateBackupConfigUsesRootRetentionDefaults(t *testing.T) {
 	}
 	if !cfg.Backup.Encryption.Enabled {
 		t.Fatal("encryption.enabled was not derived from the configured password")
+	}
+}
+
+func TestBackupRetentionUsesCurrentKeysOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	original := []byte("backup:\n  retention:\n    daily: 2\n    weekly: 3\n    monthly: 4\n    yearly: 5\n    max_size: 20G\n    max_backups: 99\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfigSourceWithOverrides(path, nil); err != nil {
+		t.Fatalf("read config source: %v", err)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil || !bytes.Equal(backup, original) {
+		t.Fatalf("unknown-key backup = %q, err=%v; want original config", backup, err)
+	}
+	updated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(updated), "max_backups") {
+		t.Fatalf("unsupported retention key remained after load: %s", updated)
+	}
+	cfg, err := parseMergedConfig(path, updated)
+	if err != nil {
+		t.Fatalf("parse current retention config: %v", err)
+	}
+	if got := cfg.Backup.Retention; got.Daily != 2 || got.Weekly != 3 || got.Monthly != 4 || got.Yearly != 5 || got.MaxSize != "20G" {
+		t.Fatalf("backup retention = %+v, want current-key values", got)
 	}
 }
 
@@ -1529,10 +1766,10 @@ func TestNormalizeBaseURLPath(t *testing.T) {
 
 func TestValidateConfigReplacesInvalidBaseURLPath(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.BaseURL = "/Admin"
+	cfg.Server.BasePath = "/Admin"
 	validateConfig(cfg)
-	if got, want := cfg.Server.BaseURL, DefaultConfig().Server.BaseURL; got != want {
-		t.Fatalf("server.baseurl = %q, want default %q", got, want)
+	if got, want := cfg.Server.BasePath, DefaultConfig().Server.BasePath; got != want {
+		t.Fatalf("server.base_path = %q, want default %q", got, want)
 	}
 }
 
@@ -1544,14 +1781,11 @@ func TestDefaultConfig_LimitsDefaults(t *testing.T) {
 	if lim.MaxBodySize != "10MB" {
 		t.Errorf("Limits.MaxBodySize: got %q, want %q", lim.MaxBodySize, "10MB")
 	}
-	if lim.ReadTimeout != "30s" {
-		t.Errorf("Limits.ReadTimeout: got %q, want %q", lim.ReadTimeout, "30s")
+	if lim.Timeout.Read != "30s" {
+		t.Errorf("Limits.Timeout.Read: got %q, want %q", lim.Timeout.Read, "30s")
 	}
-	if lim.WriteTimeout != "30s" {
-		t.Errorf("Limits.WriteTimeout: got %q, want %q", lim.WriteTimeout, "30s")
-	}
-	if lim.IdleTimeout != "120s" {
-		t.Errorf("Limits.IdleTimeout: got %q, want %q", lim.IdleTimeout, "120s")
+	if lim.Timeout.Write != "30s" {
+		t.Errorf("Limits.Timeout.Write: got %q, want %q", lim.Timeout.Write, "30s")
 	}
 	if lim.MaxActiveRequests.Present {
 		t.Errorf("MaxActiveRequests should be optional by default: %+v", lim.MaxActiveRequests)
@@ -1575,9 +1809,8 @@ func TestValidateConfigReplacesInvalidActiveRequestLimit(t *testing.T) {
 func TestValidateConfigReplacesInvalidRequestAndCacheLimits(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Limit.MaxBodySize = "0MB"
-	cfg.Limit.ReadTimeout = "-1s"
-	cfg.Limit.WriteTimeout = "invalid"
-	cfg.Limit.IdleTimeout = "0s"
+	cfg.Limit.Timeout.Read = "-1s"
+	cfg.Limit.Timeout.Write = "invalid"
 	cfg.Cache.Timeout = "invalid"
 	cfg.Cache.TTL = "-5m"
 
@@ -1586,8 +1819,8 @@ func TestValidateConfigReplacesInvalidRequestAndCacheLimits(t *testing.T) {
 	if cfg.Limit.MaxBodySize != "10MB" {
 		t.Errorf("max_body_size = %q, want 10MB", cfg.Limit.MaxBodySize)
 	}
-	if cfg.Limit.ReadTimeout != "30s" || cfg.Limit.WriteTimeout != "30s" || cfg.Limit.IdleTimeout != "120s" {
-		t.Errorf("request timeouts = %q, %q, %q; want 30s, 30s, 120s", cfg.Limit.ReadTimeout, cfg.Limit.WriteTimeout, cfg.Limit.IdleTimeout)
+	if cfg.Limit.Timeout.Read != "30s" || cfg.Limit.Timeout.Write != "30s" {
+		t.Errorf("request timeouts = %q, %q; want 30s, 30s", cfg.Limit.Timeout.Read, cfg.Limit.Timeout.Write)
 	}
 	if cfg.Cache.Timeout != "5s" || cfg.Cache.TTL != "1h" {
 		t.Errorf("cache durations = %q, %q; want 5s, 1h", cfg.Cache.Timeout, cfg.Cache.TTL)
@@ -1644,15 +1877,8 @@ func TestOptionalIntKeepsMalformedYAMLForDefaulting(t *testing.T) {
 func TestDefaultConfig_CompressionDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	comp := cfg.Server.Compression
-
-	if !comp.Enabled {
-		t.Error("Compression.Enabled: want true")
-	}
 	if comp.Level != 5 {
 		t.Errorf("Compression.Level: got %d, want 5", comp.Level)
-	}
-	if len(comp.Types) == 0 {
-		t.Error("Compression.Types: want non-empty default list")
 	}
 }
 
@@ -1670,18 +1896,31 @@ func TestDefaultConfig_WebUIDefaults(t *testing.T) {
 
 func TestDefaultConfig_OperatorNotificationTriggers(t *testing.T) {
 	cfg := DefaultConfig()
-	if got := cfg.Notify.DatabaseError; !got.Enabled || got.Failures != 3 || got.Repeat != "24h" {
-		t.Fatalf("database_error defaults = %+v", got)
-	}
-	if got := cfg.Notify.DiskLow; !got.Enabled || got.ThresholdPercent != 85 || got.Repeat != "24h" {
+	if got := cfg.Notify.DiskLow; got.Threshold != 85 {
 		t.Fatalf("disk_low defaults = %+v", got)
+	}
+}
+
+func TestDiskLowThresholdZeroDisablesWarningAndInvalidValuesReset(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Notify.DiskLow.Threshold = 0
+	validateConfig(cfg)
+	if cfg.Notify.DiskLow.Threshold != 0 {
+		t.Fatalf("zero disk threshold = %d, want zero to disable warnings", cfg.Notify.DiskLow.Threshold)
+	}
+
+	cfg = DefaultConfig()
+	cfg.Notify.DiskLow.Threshold = 101
+	validateConfig(cfg)
+	if cfg.Notify.DiskLow.Threshold != 85 {
+		t.Fatalf("invalid disk threshold = %d, want default 85", cfg.Notify.DiskLow.Threshold)
 	}
 }
 
 func TestLoadRootNotifySettingsPreservesOmittedDefaults(t *testing.T) {
 	resetGlobals()
 	t.Cleanup(resetGlobals)
-	path := writeTempYAML(t, "notify:\n  webui:\n    duration: 8\n  email:\n    smtp_host: mail.example.test\n    events_startup: true\n    events_update_failed: false\n")
+	path := writeTempYAML(t, "notify:\n  webui:\n    duration: 8\n  email:\n    smtp:\n      host: mail.example.test\n    events: [startup, maintenance_recovered]\n")
 	cfg, err := LoadConfigFromFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1689,11 +1928,11 @@ func TestLoadRootNotifySettingsPreservesOmittedDefaults(t *testing.T) {
 	if got := cfg.Notify.WebUI; got.Position != "top-right" || got.Duration != 8 || got.WarningDuration != 5 {
 		t.Fatalf("root notify.webui = %+v, want configured duration with omitted defaults", got)
 	}
-	if got := cfg.Notify.Email.SMTP; got.Host != "mail.example.test" || got.Port != 587 || got.TLS != "auto" {
+	if got := cfg.Notify.Email.SMTP; got.Host != "mail.example.test" || got.Port != 587 || got.TLS.Mode != "auto" {
 		t.Fatalf("root notify.email SMTP = %+v, want host and omitted defaults", got)
 	}
-	if !cfg.Notify.Email.Events.Startup || cfg.Notify.Email.Events.UpdateFailed || !cfg.Notify.Email.Events.BackupFailed {
-		t.Fatalf("root notify.email events = %+v, want explicit startup/update_failed and default backup_failed", cfg.Notify.Email.Events)
+	if !cfg.Notify.Email.Events.Has("startup") || cfg.Notify.Email.Events.Has("update_failed") || cfg.Notify.Email.Events.Has("backup_failed") || !cfg.Notify.Email.Events.Has("maintenance_recovered") {
+		t.Fatalf("root notify.email events = %+v, want exactly the configured canonical list", cfg.Notify.Email.Events)
 	}
 }
 
@@ -1864,11 +2103,11 @@ func TestDatabaseConfig_ValidateLibSQL_OKWithURL(t *testing.T) {
 
 func TestSanitized_RedactsServerToken(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Token = "supersecret123"
+	cfg.Server.OperatorToken = "supersecret123"
 	sanitized := cfg.Sanitized()
 
-	if sanitized.Server.Token != "xxxxx" {
-		t.Errorf("Sanitized.Server.Token: got %q, want %q", sanitized.Server.Token, "xxxxx")
+	if sanitized.Server.OperatorToken != "xxxxx" {
+		t.Errorf("Sanitized.Server.OperatorToken: got %q, want %q", sanitized.Server.OperatorToken, "xxxxx")
 	}
 }
 
@@ -1995,12 +2234,12 @@ func TestValidateConfigGeoIPBlockBehaviorValues(t *testing.T) {
 
 func TestSanitized_EmptyTokensLeftAlone(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Token = ""
+	cfg.Server.OperatorToken = ""
 	cfg.Server.Metrics.Auth.Tokens.Prometheus = ""
 	sanitized := cfg.Sanitized()
 
-	if sanitized.Server.Token != "" {
-		t.Errorf("Sanitized.Server.Token with empty input: got %q, want %q", sanitized.Server.Token, "")
+	if sanitized.Server.OperatorToken != "" {
+		t.Errorf("Sanitized.Server.OperatorToken with empty input: got %q, want %q", sanitized.Server.OperatorToken, "")
 	}
 	if sanitized.Server.Metrics.Auth.Tokens.Prometheus != "" {
 		t.Errorf("Sanitized prometheus token with empty input: got %q, want %q", sanitized.Server.Metrics.Auth.Tokens.Prometheus, "")
@@ -2009,11 +2248,11 @@ func TestSanitized_EmptyTokensLeftAlone(t *testing.T) {
 
 func TestSanitized_DoesNotMutateOriginal(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Token = "original-secret"
+	cfg.Server.OperatorToken = "original-secret"
 	_ = cfg.Sanitized()
 
-	if cfg.Server.Token != "original-secret" {
-		t.Errorf("Sanitized mutated original: Server.Token is now %q", cfg.Server.Token)
+	if cfg.Server.OperatorToken != "original-secret" {
+		t.Errorf("Sanitized mutated original: Server.OperatorToken is now %q", cfg.Server.OperatorToken)
 	}
 }
 
@@ -2042,7 +2281,6 @@ func TestSanitized_RedactsBackupEncryptionPassword(t *testing.T) {
 	}
 }
 
-
 func TestSanitized_EmptyEncryptionKeyAndDNSCredentialsLeftAlone(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Security.EncryptionKey = ""
@@ -2056,7 +2294,7 @@ func TestSanitized_EmptyEncryptionKeyAndDNSCredentialsLeftAlone(t *testing.T) {
 
 func TestSanitized_OtherFieldsPreserved(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Token = "secret"
+	cfg.Server.OperatorToken = "secret"
 	cfg.Server.Port = "9999"
 	sanitized := cfg.Sanitized()
 
@@ -2175,20 +2413,20 @@ func TestPeekServerStartupScalarsMergeDropInsAndIgnoreInvalidValues(t *testing.T
 func TestPeekServerPIDFileMergesDropInsAndFallsThroughInvalidValues(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  pid: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  pid_file: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dropinDir := filepath.Join(dir, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "10-disable.yml"), []byte("server:\n  pid: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-disable.yml"), []byte("server:\n  pid_file: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "20-invalid.yml"), []byte("server:\n  pid: not-a-boolean\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "20-invalid.yml"), []byte("server:\n  pid_file: not-a-boolean\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "30-empty.yml"), []byte("server:\n  pid: null\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "30-empty.yml"), []byte("server:\n  pid_file: null\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2223,13 +2461,13 @@ func TestPeekServerBooleanInvalidPrimaryFallsThroughToValidBase(t *testing.T) {
 	t.Run("pid", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "server.yml")
-		if err := os.WriteFile(path, []byte("server:\n  pid: false\n"), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte("server:\n  pid_file: false\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Mkdir(filepath.Join(dir, "server.d"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "server.d", "10-invalid.yml"), []byte("server:\n  pid: maybe\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "server.d", "10-invalid.yml"), []byte("server:\n  pid_file: maybe\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		got, err := PeekServerPIDFile(path)
@@ -2266,7 +2504,7 @@ func TestPeekCacheDirMergesDropInsAndFallsThroughInvalidValues(t *testing.T) {
 func TestPeekDataAndLogDirsMergeDropInsAndFallThroughInvalidValues(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	base := "data:\n  dir: /lower/data\nlog:\n  dir: /lower/log\n"
+	base := "data:\n  dir: /lower/data\nlogging:\n  dir: /lower/log\n"
 	if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2274,7 +2512,7 @@ func TestPeekDataAndLogDirsMergeDropInsAndFallThroughInvalidValues(t *testing.T)
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	invalid := "data:\n  dir: ../escape\nlog:\n  dir: ../escape\n"
+	invalid := "data:\n  dir: ../escape\nlogging:\n  dir: ../escape\n"
 	if err := os.WriteFile(filepath.Join(dropinDir, "10-invalid.yml"), []byte(invalid), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2284,7 +2522,7 @@ func TestPeekDataAndLogDirsMergeDropInsAndFallThroughInvalidValues(t *testing.T)
 	if got, found, err := PeekLogDir(path); err != nil || !found || got != "/lower/log" {
 		t.Fatalf("PeekLogDir after invalid override = (%q, %t, %v), want lower value", got, found, err)
 	}
-	valid := "data:\n  dir: /upper/data\nlog:\n  dir: /upper/log\n"
+	valid := "data:\n  dir: /upper/data\nlogging:\n  dir: /upper/log\n"
 	if err := os.WriteFile(filepath.Join(dropinDir, "20-valid.yml"), []byte(valid), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2363,7 +2601,7 @@ func TestParseMergedConfigUsesResolvedDataDirForBackupFallback(t *testing.T) {
 func TestLoadConfigInvalidDataAndLogDirsFallBackToLowerLayer(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	base := "data:\n  dir: /lower/data\nlog:\n  dir: /lower/log\n"
+	base := "data:\n  dir: /lower/data\nlogging:\n  dir: /lower/log\n"
 	if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2371,7 +2609,7 @@ func TestLoadConfigInvalidDataAndLogDirsFallBackToLowerLayer(t *testing.T) {
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	invalid := "data:\n  dir: ../escape\nlog:\n  dir: ../escape\n"
+	invalid := "data:\n  dir: ../escape\nlogging:\n  dir: ../escape\n"
 	if err := os.WriteFile(filepath.Join(dropinDir, "10-invalid.yml"), []byte(invalid), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2431,7 +2669,7 @@ func TestPeekServerPIDFileDefaultAndMalformedDocument(t *testing.T) {
 }
 
 func TestPeekServerPIDFileIgnoresDuplicateScalar(t *testing.T) {
-	path := writeTempYAML(t, "server:\n  pid: false\n  pid: true\n")
+	path := writeTempYAML(t, "server:\n  pid_file: false\n  pid_file: true\n")
 	enabled, err := PeekServerPIDFile(path)
 	if err != nil {
 		t.Fatalf("PeekServerPIDFile: %v", err)
@@ -2441,17 +2679,28 @@ func TestPeekServerPIDFileIgnoresDuplicateScalar(t *testing.T) {
 	}
 }
 
+func TestPeekServerPIDFileIgnoresLegacyPIDKey(t *testing.T) {
+	path := writeTempYAML(t, "server:\n  pid_file: false\n  pid: true\n")
+	enabled, err := PeekServerPIDFile(path)
+	if err != nil {
+		t.Fatalf("PeekServerPIDFile: %v", err)
+	}
+	if enabled {
+		t.Fatal("PeekServerPIDFile = true, want the canonical pid_file value; legacy pid must be ignored")
+	}
+}
+
 func TestPeekAuditLogPermissionsMergesDropIns(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  logs:\n    audit:\n      group: readers\n      file: audit.log\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("logging:\n  audit_log:\n    group: readers\n    file: audit.log\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dropinDir := filepath.Join(dir, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "20-audit.yml"), []byte("server:\n  logs:\n    audit:\n      file: security-events.log\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "20-audit.yml"), []byte("logging:\n  audit_log:\n    file: security-events.log\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	group, filename, err := PeekAuditLogPermissions(path)
@@ -2470,14 +2719,14 @@ func TestPeekAuditLogPermissionsMergesDropIns(t *testing.T) {
 func TestPeekDNSUpdateTSIGFileReadsOnlyMergedPath(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("ssl:\n  letsencrypt:\n    dns_credentials:\n      DNSUPDATE_TSIG_FILE: old.conf\n      DNSUPDATE_TSIG_SECRET: must-not-be-read\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("ssl:\n  letsencrypt:\n    dns:\n      credentials:\n        DNSUPDATE_TSIG_FILE: old.conf\n      DNSUPDATE_TSIG_SECRET: must-not-be-read\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dropins := filepath.Join(dir, "server.d")
 	if err := os.Mkdir(dropins, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropins, "20-dns.yml"), []byte("ssl:\n  letsencrypt:\n    dns_credentials:\n      DNSUPDATE_TSIG_FILE: /etc/certbot/dns.conf\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropins, "20-dns.yml"), []byte("ssl:\n  letsencrypt:\n    dns:\n      credentials:\n        DNSUPDATE_TSIG_FILE: /etc/certbot/dns.conf\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, found, err := PeekDNSUpdateTSIGFile(path)
@@ -2489,7 +2738,7 @@ func TestPeekDNSUpdateTSIGFileReadsOnlyMergedPath(t *testing.T) {
 func TestUpdateDNSCredentialsEncryptsSecretsAndNeverPersistsTSIGPath(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("ssl:\n  letsencrypt:\n    dns_credentials:\n      DNSUPDATE_TSIG_FILE: /etc/certbot/dns.conf\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("ssl:\n  letsencrypt:\n    dns:\n      credentials:\n        DNSUPDATE_TSIG_FILE: /etc/certbot/dns.conf\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadConfigFromFile(path); err != nil {
@@ -2516,7 +2765,7 @@ func TestUpdateDNSCredentialsEncryptsSecretsAndNeverPersistsTSIGPath(t *testing.
 	if strings.Contains(secretText, "DNSUPDATE_TSIG_FILE") {
 		t.Fatalf("TSIG file path was written to secrets.yml: %s", secretText)
 	}
-	if _, ok := Get().Server.SSL.LetsEncrypt.DNSCredentials.Values["DNSUPDATE_TSIG_FILE"]; ok {
+	if _, ok := GetCurrentServerConfig().Server.SSL.LetsEncrypt.DNS.Credentials.Values["DNSUPDATE_TSIG_FILE"]; ok {
 		t.Fatal("TSIG file path remains in the post-import runtime credential map")
 	}
 	unchanged, err := UpdateDNSCredentials(map[string]string{
@@ -2550,9 +2799,10 @@ func TestLoadConfigEncryptsPlaintextDNSCredentialsAtomically(t *testing.T) {
   encryption_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 ssl:
   letsencrypt:
-    dns_provider: cloudflare
-    dns_credentials:
-      CF_DNS_API_TOKEN: "plaintext-dns-token"
+    dns:
+      provider: cloudflare
+      credentials:
+        CF_DNS_API_TOKEN: "plaintext-dns-token"
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2560,7 +2810,7 @@ ssl:
 	if err != nil {
 		t.Fatalf("LoadConfigFromFile: %v", err)
 	}
-	stored := cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values["CF_DNS_API_TOKEN"]
+	stored := cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values["CF_DNS_API_TOKEN"]
 	if !strings.HasPrefix(stored, "enc:v1:") {
 		t.Fatalf("credential = %q, want enc:v1 value", stored)
 	}
@@ -2568,7 +2818,7 @@ ssl:
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-		if strings.Contains(string(data), "plaintext-dns-token") {
+	if strings.Contains(string(data), "plaintext-dns-token") {
 		t.Fatal("plaintext DNS credential persisted to server.yml")
 	}
 	info, err := os.Stat(path)
@@ -2713,13 +2963,6 @@ func TestLoadConfigFromFile_CreatesDefaultWhenMissing(t *testing.T) {
 	if cfg.Server.Mode != "production" {
 		t.Errorf("Created default: Mode: got %q, want production", cfg.Server.Mode)
 	}
-	hostname, err := os.Hostname()
-	if err != nil {
-		t.Fatalf("read test hostname: %v", err)
-	}
-	if cfg.Server.FQDN != hostname {
-		t.Errorf("first-run server.fqdn = %q, want detected hostname %q", cfg.Server.FQDN, hostname)
-	}
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read created config: %v", err)
@@ -2728,8 +2971,8 @@ func TestLoadConfigFromFile_CreatesDefaultWhenMissing(t *testing.T) {
 	if err := yaml.Unmarshal(content, &document); err != nil {
 		t.Fatalf("parse created config: %v", err)
 	}
-	if got := findConfigNode(document.Content[0], "server.fqdn"); got == nil || got.Value != hostname {
-		t.Errorf("created server.fqdn = %v, want detected hostname %q", got, hostname)
+	if got := findConfigNode(document.Content[0], "server.fqdn"); got != nil {
+		t.Errorf("first-run configuration contains undeclared server.fqdn: %q", got.Value)
 	}
 	if err := SetConfigValue(dir, "server.port", "64567"); err != nil {
 		t.Fatalf("persist selected first-run port: %v", err)
@@ -2738,8 +2981,8 @@ func TestLoadConfigFromFile_CreatesDefaultWhenMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read config with selected port: %v", err)
 	}
-	if portIndex, fqdnIndex := strings.Index(string(content), "  port:"), strings.Index(string(content), "  fqdn:"); portIndex < 0 || fqdnIndex < 0 || portIndex >= fqdnIndex {
-		t.Errorf("generated server keys are not in specification order: %s", content)
+	if strings.Contains(string(content), "  fqdn:") {
+		t.Errorf("generated configuration contains undeclared server.fqdn: %s", content)
 	}
 }
 
@@ -2747,21 +2990,21 @@ func TestSetConfigValuePreservesExistingServerKeyOrder(t *testing.T) {
 	resetGlobals()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	original := "server:\n  fqdn: example.test\n  branding:\n    title: Existing\n"
+	original := "server:\n  address: '[::]'\n  port: '8080'\n  branding:\n    title: Existing\n"
 	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadConfigFromFile(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetConfigValue(dir, "server.port", "64567"); err != nil {
+	if err := SetConfigValue(dir, "server.mode", "debug"); err != nil {
 		t.Fatalf("SetConfigValue: %v", err)
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fqdnIndex, portIndex := strings.Index(string(content), "  fqdn:"), strings.Index(string(content), "  port:"); fqdnIndex < 0 || portIndex < 0 || fqdnIndex >= portIndex {
+	if addressIndex, portIndex := strings.Index(string(content), "  address:"), strings.Index(string(content), "  port:"); addressIndex < 0 || portIndex < 0 || addressIndex >= portIndex {
 		t.Errorf("existing server key order changed: %s", content)
 	}
 }
@@ -2866,24 +3109,25 @@ func TestPersistConfigSecretsDoesNotPersistExpandedEnvironmentReferences(t *test
   url: ${IPGAZE_TEST_DB_URL}
   token: ${IPGAZE_TEST_DB_TOKEN}
   password: ${IPGAZE_TEST_DB_PASSWORD}
-cache:
-  password: ${IPGAZE_TEST_CACHE_PASSWORD}
+  cache:
+    password: ${IPGAZE_TEST_CACHE_PASSWORD}
 backup:
   encryption:
     password: ${IPGAZE_TEST_BACKUP_PASSWORD}
 notify:
   email:
-    smtp_password: ${IPGAZE_TEST_SMTP_PASSWORD}
-metrics:
+    smtp:
+      password: ${IPGAZE_TEST_SMTP_PASSWORD}
+metric:
   loki:
-    token:
-      push: ${IPGAZE_TEST_LOKI_TOKEN}
-    username: ${IPGAZE_TEST_LOKI_USER}
+    push_token: ${IPGAZE_TEST_LOKI_TOKEN}
+    user: ${IPGAZE_TEST_LOKI_USER}
     password: ${IPGAZE_TEST_LOKI_PASSWORD}
 ssl:
   letsencrypt:
-    dns_credentials:
-      CF_DNS_API_TOKEN: ${IPGAZE_TEST_DNS_TOKEN}
+    dns:
+      credentials:
+        CF_DNS_API_TOKEN: ${IPGAZE_TEST_DNS_TOKEN}
 `)
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatal(err)
@@ -2898,7 +3142,7 @@ ssl:
 	cfg.Server.Logging.Remote.Loki.Auth.BearerToken = "resolved-loki-token"
 	cfg.Server.Logging.Remote.Loki.Auth.Username = "resolved-loki-user"
 	cfg.Server.Logging.Remote.Loki.Auth.Password = "resolved-loki-password"
-	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = map[string]string{"CF_DNS_API_TOKEN": "resolved-dns-token"}
+	cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values = map[string]string{"CF_DNS_API_TOKEN": "resolved-dns-token"}
 	if err := persistConfigSecrets(cfg, path); err != nil {
 		t.Fatalf("persistConfigSecrets: %v", err)
 	}
@@ -2911,11 +3155,11 @@ func TestSaveGeneratedSecretsDoesNotPersistExpandedEnvironmentReferences(t *test
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
 	content := []byte(`server:
-  token: ${IPGAZE_TEST_OPERATOR_TOKEN}
+  operator_token: ${IPGAZE_TEST_OPERATOR_TOKEN}
 security:
   encryption_key: ${IPGAZE_TEST_ENCRYPTION_KEY}
   encryption_key_version: ${IPGAZE_TEST_ENCRYPTION_VERSION}
-metrics:
+metric:
   prometheus:
     token: ${IPGAZE_TEST_PROMETHEUS_TOKEN}
 contact:
@@ -2926,7 +3170,7 @@ contact:
 		t.Fatal(err)
 	}
 	cfg := DefaultConfig()
-	cfg.Server.Token = "resolved-operator-token"
+	cfg.Server.OperatorToken = "resolved-operator-token"
 	cfg.Security.EncryptionKey = "resolved-encryption-key"
 	cfg.Security.EncryptionKeyVersion = "2"
 	cfg.Server.Metrics.Auth.Tokens.Prometheus = "resolved-prometheus-token"
@@ -3071,7 +3315,7 @@ func TestLoadConfigFromFile_ParsesValidYAML(t *testing.T) {
 server:
   port: "9000"
   mode: development
-log:
+logging:
   level: debug
 `)
 	cfg, err := LoadConfigFromFile(path)
@@ -3187,19 +3431,18 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 		{name: "duplicate", body: "server:\n  port: 1\n  port: 2\n", want: "18080"},
 		{name: "invalid port", body: "server:\n  port: 0\n", want: "18080"},
 		{name: "type", body: "limit:\n  global_burst: []\n", want: "321"},
-		{name: "empty compression types", body: "compression:\n  types: []\n", want: "application/json"},
 		{name: "empty proxy trusted", body: "proxy:\n  trusted: []\n", want: "198.51.100.0/24"},
 		{name: "empty geoip allow countries", body: "geoip:\n  allow_countries: []\n", want: ""},
 		{name: "empty geoip deny countries", body: "geoip:\n  deny_countries: []\n", want: ""},
 		{name: "invalid range", body: "compression:\n  level: 99\n", want: "7"},
-		{name: "invalid boolean", body: "metrics:\n  enabled: invalid\n", want: "true"},
-		{name: "empty boolean", body: "metrics:\n  enabled: \"\"\n", want: "true"},
+		{name: "invalid boolean", body: "metric:\n  enabled: invalid\n", want: "true"},
+		{name: "empty boolean", body: "metric:\n  enabled: \"\"\n", want: "true"},
 		{name: "invalid cache dir", body: "cache:\n  dir: ../escape\n", want: "/lower/cache"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "server.yml")
-			base := "branding:\n  title: Lower layer\nserver:\n  port: \"18080\"\ncompression:\n  level: 7\n  types: [text/plain, application/json]\nmetrics:\n  enabled: true\nlimit:\n  global_burst: 321\ncache:\n  dir: /lower/cache\nproxy:\n  trusted: [198.51.100.0/24]\ngeoip:\n  deny_countries: [CN]\n  allow_countries: [US]\n"
+			base := "branding:\n  title: Lower layer\nserver:\n  port: \"18080\"\ncompression:\n  level: 7\nmetric:\n  enabled: true\nlimit:\n  global_burst: 321\ncache:\n  dir: /lower/cache\nproxy:\n  trusted: [198.51.100.0/24]\ngeoip:\n  deny_countries: [CN]\n  allow_countries: [US]\n"
 			if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -3235,10 +3478,6 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 			case "invalid cache dir":
 				if cfg.Cache.Dir != test.want {
 					t.Errorf("cache.dir = %q, want lower-layer %q", cfg.Cache.Dir, test.want)
-				}
-			case "empty compression types":
-				if len(cfg.Server.Compression.Types) != 2 || cfg.Server.Compression.Types[1] != test.want {
-					t.Errorf("compression types = %v, want lower-layer list ending in %q", cfg.Server.Compression.Types, test.want)
 				}
 			case "empty proxy trusted":
 				if len(cfg.Proxy.Trusted) != 1 || cfg.Proxy.Trusted[0] != test.want {
@@ -3328,7 +3567,7 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 func TestLoadConfigInvalidPrimaryBooleanFallsBackToBuiltInDefault(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  metrics:\n    enabled: invalid\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("metric:\n  enabled: invalid\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := LoadConfigFromFile(path)
@@ -3340,21 +3579,13 @@ func TestLoadConfigInvalidPrimaryBooleanFallsBackToBuiltInDefault(t *testing.T) 
 	}
 }
 
-func TestLoadConfigBaseEmptySequenceFallsThroughToDefault(t *testing.T) {
-	resetGlobals()
-	path := writeTempYAML(t, "server:\n  compression:\n    types: []\n")
-	cfg, err := LoadConfigFromFile(path)
+func TestCompressionLevelZeroDisablesCompression(t *testing.T) {
+	cfg, err := parseMergedConfig("server.yml", []byte("compression:\n  level: 0\n"))
 	if err != nil {
-		t.Fatalf("LoadConfigFromFile: %v", err)
+		t.Fatalf("parse compression level zero: %v", err)
 	}
-	defaults := DefaultConfig().Server.Compression.Types
-	if len(cfg.Server.Compression.Types) != len(defaults) {
-		t.Fatalf("compression types = %v, want defaults %v", cfg.Server.Compression.Types, defaults)
-	}
-	for index := range defaults {
-		if cfg.Server.Compression.Types[index] != defaults[index] {
-			t.Fatalf("compression types = %v, want defaults %v", cfg.Server.Compression.Types, defaults)
-		}
+	if cfg.Server.Compression.Level != 0 {
+		t.Fatalf("compression.level = %d, want 0", cfg.Server.Compression.Level)
 	}
 }
 
@@ -3607,7 +3838,7 @@ func TestLoadConfigSecretsSymlinkPreservesLinkAndWritesTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(t.TempDir(), "secrets.yml")
-	if err := os.WriteFile(target, []byte("server:\n  token: adm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"), 0o600); err != nil {
+	if err := os.WriteFile(target, []byte("server:\n  operator_token: adm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "secrets.yml")
@@ -3617,7 +3848,7 @@ func TestLoadConfigSecretsSymlinkPreservesLinkAndWritesTarget(t *testing.T) {
 	if _, err := LoadConfigFromFile(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetConfigValue(dir, "server.token", "adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); err != nil {
+	if err := SetConfigValue(dir, "server.operator_token", "adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Lstat(link)
@@ -3702,11 +3933,11 @@ func TestConfigManagerReloadsDropInAdditions(t *testing.T) {
 	}
 	manager := NewConfigManager(path)
 	secretsPath := filepath.Join(dir, "secrets.yml")
-	if err := os.WriteFile(secretsPath, []byte("server:\n  token: adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretsPath, []byte("server:\n  operator_token: adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	manager.checkFileChanges()
-	if got := Get().Server.Token; got != "adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+	if got := GetCurrentServerConfig().Server.OperatorToken; got != "adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
 		t.Errorf("reloaded server token = %q, want updated secrets.yml value", got)
 	}
 	dropinDir := filepath.Join(dir, "server.d")
@@ -3718,20 +3949,20 @@ func TestConfigManagerReloadsDropInAdditions(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager.checkFileChanges()
-	if got := Get().Server.Pages.Help.ContentForLanguage("en", "built-in"); got != "Reloaded help content" {
+	if got := GetCurrentServerConfig().Server.Pages.Help.ContentForLanguage("en", "built-in"); got != "Reloaded help content" {
 		t.Errorf("reloaded help content = %q, want configured content", got)
 	}
-	if got := Get().Server.Pages.Help.MCP; got != "Reloaded MCP project guidance" {
+	if got := GetCurrentServerConfig().Server.Pages.Help.MCP; got != "Reloaded MCP project guidance" {
 		t.Errorf("reloaded MCP guidance = %q, want configured guidance", got)
 	}
-	if got := Get().Server.Pages.Contact.SuccessMessage; got != "Reloaded contact receipt" {
+	if got := GetCurrentServerConfig().Server.Pages.Contact.SuccessMessage; got != "Reloaded contact receipt" {
 		t.Errorf("reloaded contact success message = %q, want configured value", got)
 	}
 	if err := os.WriteFile(filepath.Join(dropinDir, "10-brand.yml"), []byte("server:\n  branding:\n    tagline: Drop-in value\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	manager.checkFileChanges()
-	if got := Get().Server.Branding.Tagline.Text; got != "Drop-in value" {
+	if got := GetCurrentServerConfig().Server.Branding.Tagline.Text; got != "Drop-in value" {
 		t.Errorf("reloaded tagline = %q, want drop-in value", got)
 	}
 	dropin := filepath.Join(dropinDir, "10-brand.yml")
@@ -3739,24 +3970,24 @@ func TestConfigManagerReloadsDropInAdditions(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager.checkFileChanges()
-	if got := Get().Server.Branding.Tagline.Text; got != "Updated drop-in value" {
+	if got := GetCurrentServerConfig().Server.Branding.Tagline.Text; got != "Updated drop-in value" {
 		t.Errorf("updated tagline = %q, want Updated drop-in value", got)
 	}
 	if err := os.WriteFile(dropin, []byte("server:\n  branding:\n    tagline: null\n    description: Reloaded sibling value\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	manager.checkFileChanges()
-	if got := Get().Server.Branding.Tagline.Text; got != "Base value" {
+	if got := GetCurrentServerConfig().Server.Branding.Tagline.Text; got != "Base value" {
 		t.Errorf("null drop-in value = %q, want lower-layer value", got)
 	}
-	if got := Get().Server.Branding.Description.Text; got != "Reloaded sibling value" {
+	if got := GetCurrentServerConfig().Server.Branding.Description.Text; got != "Reloaded sibling value" {
 		t.Errorf("valid sibling value = %q, want reloaded value", got)
 	}
 	if err := os.Remove(dropin); err != nil {
 		t.Fatal(err)
 	}
 	manager.checkFileChanges()
-	if got := Get().Server.Branding.Tagline.Text; got != "Base value" {
+	if got := GetCurrentServerConfig().Server.Branding.Tagline.Text; got != "Base value" {
 		t.Errorf("removed drop-in tagline = %q, want base value", got)
 	}
 }
@@ -3815,28 +4046,30 @@ func TestSaveConfigToFile_WritesFile(t *testing.T) {
 }
 
 func TestRemoveGeneratedSecretValuesKeepsOnlyPrimaryFileSecrets(t *testing.T) {
-	generated := `cache:
-  password: secret-file-cache-password
+	generated := `db:
+  cache:
+    password: secret-file-cache-password
 server:
-  token: generated-token
-  database:
-    token: secret-file-token
-    password: secret-file-password
-  contact:
-    general:
-      webhooks_telegram: https://secret-file.example/hook
-      webhooks_telegram_secret: secret-file-hook-key
+  operator_token: generated-token
+db:
+  token: secret-file-token
+  password: secret-file-password
+contact:
+  general:
+    webhooks_telegram: "https://secret-file.example/hook"
+    webhooks_telegram_secret: secret-file-hook-key
 security:
   encryption_key: generated-key
 `
-	primary := []byte(`cache:
-  password: primary-cache-password
+	primary := []byte(`db:
+  cache:
+    password: primary-cache-password
 server:
-  database:
-    token: primary-token
-  contact:
-    general:
-      webhooks_telegram: https://primary.example/hook
+db:
+  token: primary-token
+contact:
+  general:
+    webhooks_telegram: "https://primary.example/hook"
 `)
 	got, err := removeGeneratedSecretValues(generated, primary)
 	if err != nil {
@@ -3911,11 +4144,11 @@ func TestSaveGeneratedOperatorTokenPreservesUnrelatedSecretsBytes(t *testing.T) 
 		t.Fatalf("LoadConfigFromFile: %v", err)
 	}
 	secretsPath := filepath.Join(dir, "secrets.yml")
-	original := "# keep header\nserver:\n  token: old-token # preserve comment\n  operator_note: keep  # preserve spacing\n# keep footer\n"
+	original := "# keep header\nserver:\n  operator_token: old-token # preserve comment\n  operator_note: keep  # preserve spacing\n# keep footer\n"
 	if err := os.WriteFile(secretsPath, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Server.Token = "new-token"
+	cfg.Server.OperatorToken = "new-token"
 	if err := SaveGeneratedOperatorToken(); err != nil {
 		t.Fatalf("SaveGeneratedOperatorToken: %v", err)
 	}
@@ -3923,7 +4156,7 @@ func TestSaveGeneratedOperatorTokenPreservesUnrelatedSecretsBytes(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "# keep header\nserver:\n  token: new-token # preserve comment\n  operator_note: keep  # preserve spacing\n# keep footer\n"
+	want := "# keep header\nserver:\n  operator_token: new-token # preserve comment\n  operator_note: keep  # preserve spacing\n# keep footer\n"
 	if string(got) != want {
 		t.Fatalf("generated token update changed unrelated bytes:\n got: %q\nwant: %q", got, want)
 	}
@@ -3933,11 +4166,11 @@ func TestUndeclaredWebhookTransportsAreIgnored(t *testing.T) {
 	var cfg AppConfig
 	input := []byte(`contact:
   general:
-    webhooks_generic: https://hooks.example/general
-    webhooks_pagerduty: https://events.example/general
+    webhooks_generic: "https://hooks.example/general"
+    webhooks_pagerduty: "https://events.example/general"
     webhooks_pagerduty_secret: general-signing-key
   admin:
-    webhooks_sentry: https://hooks.example/sentry
+    webhooks_sentry: "https://hooks.example/sentry"
 `)
 	if err := yaml.Unmarshal(input, &cfg); err != nil {
 		t.Fatalf("unmarshal webhook config: %v", err)
@@ -3957,11 +4190,11 @@ func TestUndeclaredWebhookTransportsAreIgnored(t *testing.T) {
 
 func TestSecurityContactDefaultUsesEffectiveFQDN(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.FQDN = "lookup.example.test"
-	if got := ResolvePublicSecurityContact(cfg, cfg.Server.FQDN); got != "security@lookup.example.test" {
+	fqdn := "lookup.example.test"
+	if got := ResolvePublicSecurityContact(cfg, fqdn); got != "security@lookup.example.test" {
 		t.Fatalf("public security contact = %q, want fqdn-derived address", got)
 	}
-	if got := ResolveContactRoleForFQDN(cfg, "security", cfg.Server.FQDN).Email; got != "security@lookup.example.test" {
+	if got := ResolveContactRoleForFQDN(cfg, "security", fqdn).Email; got != "security@lookup.example.test" {
 		t.Fatalf("internal security recipient = %q, want fqdn-derived address", got)
 	}
 	cfg.Server.Contact.Admin.Email = "admin@example.test"
@@ -3973,10 +4206,10 @@ func TestSecurityContactDefaultUsesEffectiveFQDN(t *testing.T) {
 	}
 
 	cfg.Server.Contact.Security.Email = ""
-	if got := ResolvePublicSecurityContact(cfg, cfg.Server.FQDN); got != "" {
+	if got := ResolvePublicSecurityContact(cfg, fqdn); got != "" {
 		t.Fatalf("explicitly empty public security contact = %q, want empty", got)
 	}
-	if got := ResolveContactRoleForFQDN(cfg, "security", cfg.Server.FQDN).Email; got != "admin@example.test" {
+	if got := ResolveContactRoleForFQDN(cfg, "security", fqdn).Email; got != "admin@example.test" {
 		t.Fatalf("internal fallback recipient = %q, want admin address", got)
 	}
 }
@@ -4032,9 +4265,10 @@ func TestSaveConfigToFile_RoundTripsEncryptionKeyAndDNSCredentials(t *testing.T)
   encryption_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 ssl:
   letsencrypt:
-    dns_provider: cloudflare
-    dns_credentials:
-      CF_DNS_API_TOKEN: "plaintext-test-token"
+    dns:
+      provider: cloudflare
+      credentials:
+        CF_DNS_API_TOKEN: "plaintext-test-token"
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -4067,7 +4301,7 @@ ssl:
 	if reloaded.Security.EncryptionKey != "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" {
 		t.Errorf("EncryptionKey round-trip: got %q", reloaded.Security.EncryptionKey)
 	}
-	stored := reloaded.Server.SSL.LetsEncrypt.DNSCredentials.Values["CF_DNS_API_TOKEN"]
+	stored := reloaded.Server.SSL.LetsEncrypt.DNS.Credentials.Values["CF_DNS_API_TOKEN"]
 	if !strings.HasPrefix(stored, "enc:v1:") {
 		t.Errorf("DNS credential was not encrypted at rest: %q", stored)
 	}
@@ -4085,7 +4319,7 @@ ssl:
 	if strings.Contains(string(secretData), "plaintext-test-token") || !strings.Contains(string(secretData), "enc:v1:") {
 		t.Errorf("secrets.yml does not contain encrypted DNS credentials: %s", secretData)
 	}
-	if strings.Contains(string(data), "dns_credentials:") {
+	if strings.Contains(string(data), "dns_credentials:") || strings.Contains(string(data), "dns_provider:") {
 		t.Errorf("server.yml contains DNS credentials instead of secrets.yml: %s", data)
 	}
 }
@@ -4182,26 +4416,28 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 
 	requiredKeys := []string{
 		"server:",
+		"user: \"ipgaze\"",
+		"tls:",
 		"requests: 120",
-		"pid: true",
+		"pid_file: true",
 		"api_version: \"v1\"",
-		"baseurl:",
+		"base_path:",
 		"web:",
 		"nel_enabled: true",
 		"nel_max_age_seconds: 2592000",
 		"nel_include_subdomains: true",
 		"nel_sample_rate: 1",
 		"port:",
-		"metrics:",
-		"log:",
+		"metric:",
+		"logging:",
+		"nvd:",
 		"geoip:",
 		"trivy:",
-		"source: \"ghcr.io/aquasecurity/trivy-db:2\"",
+		"url: \"ghcr.io/aquasecurity/trivy-db:2\"",
 		"tor:",
-		"dir: \"" + cfg.Log.Dir + "\"",
 		"dir: \"" + cfg.Backup.Dir + "\"",
-		"max_backups: 1",
-		"max_total_size: \"10%\"",
+		"daily: 1",
+		"max_size: \"10%\"",
 		"max_archive_size: \"20GB\"",
 		"max_expanded_size: \"50GB\"",
 		"max_files: 1000000",
@@ -4233,10 +4469,16 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 			t.Errorf("generateConfigYAML: missing key %q in output", key)
 		}
 	}
-	for _, key := range []string{"  max_body_size: \"10MB\"", "  read_timeout: \"30s\"", "  write_timeout: \"30s\"", "  idle_timeout: \"120s\""} {
+	for _, key := range []string{"  max_body_size: \"10MB\""} {
 		if !strings.Contains(generatedYAML, key) {
 			t.Errorf("generated root limit config missing %q", key)
 		}
+	}
+	if got := findConfigNode(root, "logging.dir"); got == nil || got.Value != cfg.Log.Dir {
+		t.Errorf("generated logging.dir = %v, want %q", got, cfg.Log.Dir)
+	}
+	if got := findConfigNode(root, "limit.timeout.read"); got == nil || got.Value != "30s" {
+		t.Errorf("generated limit.timeout.read = %v, want 30s", got)
 	}
 	if strings.Contains(generatedYAML, "  rate_limit:\n") || strings.Contains(generatedYAML, "  limits:\n") {
 		t.Error("generated config nests rate/request limits under server")
@@ -4247,15 +4489,30 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	if strings.Contains(generatedYAML, "\nserver:\n  security:\n") || strings.Contains(generatedYAML, "abuse_detection:") || strings.Contains(generatedYAML, "encryption_key:") {
 		t.Error("generated config exposes legacy, fixed, or secret security settings")
 	}
-	if strings.Contains(generatedYAML, "pidfile:") {
-		t.Error("generated config retains the legacy server.pidfile key")
+	if strings.Contains(generatedYAML, "\n  pid:") || strings.Contains(generatedYAML, "pidfile:") {
+		t.Error("generated config retains a legacy PID setting key")
 	}
 	if node := findConfigNode(root, "update.branch"); node == nil || node.Value != "stable" || strings.Contains(generatedYAML, "\nserver:\n  update:\n") {
 		t.Error("generated config does not use the root update schema")
 	}
-	for _, key := range []string{"ip_blocked: false", "update_failed: true", "update_staged: true"} {
-		if !strings.Contains(generatedYAML, key) {
-			t.Errorf("generated config missing email event setting %q", key)
+	if node := findConfigNode(root, "notify.email.events"); node == nil || node.Kind != yaml.SequenceNode {
+		t.Errorf("generated config notify.email.events = %v, want canonical event list", node)
+	} else {
+		for _, event := range []string{"maintenance_entered", "maintenance_recovered", "update_failed", "update_staged"} {
+			found := false
+			for _, item := range node.Content {
+				found = found || item.Value == event
+			}
+			if !found {
+				t.Errorf("generated config notify.email.events is missing %q", event)
+			}
+		}
+		for _, event := range []string{"startup", "shutdown"} {
+			for _, item := range node.Content {
+				if item.Value == event {
+					t.Errorf("generated config notify.email.events unexpectedly includes %q", event)
+				}
+			}
 		}
 	}
 	if strings.Contains(generatedYAML, "    email:\n      enabled:") {
@@ -4271,7 +4528,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 			t.Errorf("generated config missing %q", expected)
 		}
 	}
-	for path, want := range map[string]string{"log.custom": "", "log.rotate": "weekly,50MB", "log.keep": "none"} {
+	for path, want := range map[string]string{"logging.access_log.pattern": "", "logging.rotate": "weekly,50MB", "logging.retention": "0"} {
 		if node := findConfigNode(root, path); node == nil || node.Value != want {
 			t.Errorf("generated config %s = %v, want %q", path, node, want)
 		}
@@ -4292,16 +4549,18 @@ func TestGenerateConfigYAML_PersistsConnectionTLSFiles(t *testing.T) {
 	cfg.Cache.TLSCA = "cache-ca.pem"
 	cfg.Cache.TLSCert = "cache-client.pem"
 	cfg.Cache.TLSKey = "cache-client-key.pem"
+	cfg.Database.TLS = DatabaseTLSConfig{Mode: "verify-ca", CA: "db-ca.pem", Cert: "db-client.pem", Key: "db-client-key.pem"}
 	generated := generateConfigYAML(cfg)
 	for _, expected := range []string{
-		`tls_ca: "cache-ca.pem"`, `tls_cert: "cache-client.pem"`, `tls_key: "cache-client-key.pem"`,
+		`ca: "cache-ca.pem"`, `cert: "cache-client.pem"`, `key: "cache-client-key.pem"`,
+		`mode: "verify-ca"`, `ca: "db-ca.pem"`, `cert: "db-client.pem"`, `key: "db-client-key.pem"`,
 	} {
 		if !strings.Contains(generated, expected) {
 			t.Errorf("generated config missing connection TLS setting %q", expected)
 		}
 	}
-	if strings.Contains(generated, "ssl_ca:") || strings.Contains(generated, "ssl_cert:") || strings.Contains(generated, "ssl_key:") {
-		t.Fatal("generated config includes database TLS keys not defined by the PART 12 key table")
+	if strings.Contains(generated, "ssl_ca:") || strings.Contains(generated, "ssl_cert:") || strings.Contains(generated, "ssl_key:") || strings.Contains(generated, "sslmode:") {
+		t.Fatal("generated config includes obsolete database TLS keys")
 	}
 }
 
@@ -4321,7 +4580,7 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 		t.Fatalf("parse generated config: %v", err)
 	}
 	root := generated.Content[0]
-	if findConfigNode(root, "notify.webui") == nil || findConfigNode(root, "notify.email.smtp_host") == nil || strings.Contains(yamlContent, "\nserver:\n  notifications:\n") || strings.Contains(yamlContent, "smtp_password:") {
+	if findConfigNode(root, "notify.webui") == nil || findConfigNode(root, "notify.email.smtp.host") == nil || findConfigNode(root, "notify.email.events") == nil || strings.Contains(yamlContent, "\nserver:\n  notifications:\n") || strings.Contains(yamlContent, "smtp_password:") {
 		t.Fatal("generated config does not use the flat root notify schema")
 	}
 	if node := findConfigNode(root, "db.driver"); node == nil || node.Value != "sqlite" || strings.Contains(yamlContent, "\nserver:\n  database:\n") {
@@ -4366,26 +4625,29 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	resetGlobals()
 	original := DefaultConfig()
-	original.Server.Token = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	original.Server.OperatorToken = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
 	original.Server.SSL.LetsEncrypt.Domains = []string{"app.example.test", "www.example.test"}
 	original.Database.Driver = "libsql"
 	original.Database.URL = "libsql://example.turso.io"
 	original.Database.Token = "db-token-abc123"
-	original.Database.Cache = DatabaseCacheConfig{
-		Path: "cache.db", SyncInterval: "45s", MaxAge: "2h",
-	}
+	original.Database.Cache.Path = "cache.db"
+	original.Database.Cache.SyncInterval = "45s"
+	original.Database.Cache.MaxAge = "2h"
+	original.Database.Cache.Type = "valkey"
+	original.Database.Cache.URL = "valkeys://cache.example.test:6379/1"
+	original.Database.Cache.TLS.Mode = "verify-full"
+	original.Database.Cache.KeyPrefix = "test:"
+	original.Cache = original.Database.Cache.runtimeConfig(original.Cache.Dir)
 	original.Security.Allowlist = []AllowlistEntry{
 		{CIDR: "127.0.0.1/32", Description: "loopback"},
 		{CIDR: "10.0.0.0/8", Description: "internal net"},
 	}
 	enabled := false
-	original.Scheduler.SSLRenewal = TaskScheduleConfig{Schedule: "0 0 * * *"}
-	original.Scheduler.CookieKeyRotation = TaskScheduleConfig{Schedule: "@every 2h"}
 	original.Scheduler.BackupHourly = TaskScheduleConfig{Schedule: "@every 2h", Enabled: &enabled}
 	original.Limit.Read.Requests = 42
 	original.Limit.MaxBodySize = "5MB"
 	original.Limit.MaxActiveRequests = OptionalInt{Present: true, Value: 128}
-	original.Server.Compression.Types = []string{"text/html", "application/json"}
+	original.Server.Compression.Level = 7
 	original.Proxy.IPHeader = "cf-connecting-ip"
 	original.Proxy.Trusted = []string{"192.168.1.0/24"}
 	original.Server.URLDetection.MinSamples = 7
@@ -4397,9 +4659,10 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	original.Server.Metrics.DurationBuckets = []float64{0.02, 0.2, 2}
 	original.Server.Metrics.SizeBuckets = []float64{256, 2048, 16384}
 	original.Notify.Email = EmailNotificationsConfig{
-		SMTP:    SMTPSubConfig{Host: "mail.example.test", Port: 2525, Username: "mailer", Password: "must-not-be-written", TLS: "starttls"},
+		SMTP:    SMTPSubConfig{Host: "mail.example.test", Port: 2525, Username: "mailer", Password: "must-not-be-written", TLS: SMTPTLSConfig{Mode: "starttls"}},
 		From:    SMTPFromConfig{Name: "Example Service", Email: "no-reply@example.test"},
 		ReplyTo: "ops@example.test",
+		Events:  EmailEventsConfig{"maintenance_entered", "ip_blocked"},
 	}
 	original.Server.Logging.Remote = RemoteLoggingConfig{
 		IncludeDebug: true,
@@ -4424,7 +4687,7 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 			t.Errorf("generated config includes removed database mirror switch %s", key)
 		}
 	}
-	for _, key := range []string{"metrics.loki.batch_size", "metrics.loki.flush_interval", "metrics.loki.queue_capacity"} {
+	for _, key := range []string{"metric.loki.batch_size", "metric.loki.flush_interval", "metric.loki.queue_capacity"} {
 		if findConfigNode(generated.Content[0], key) != nil {
 			t.Errorf("generated configuration exposes fixed Loki setting %s", key)
 		}
@@ -4434,7 +4697,7 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if err := os.WriteFile(path, []byte(yamlContent), 0o600); err != nil {
 		t.Fatalf("write generated server config: %v", err)
 	}
-	secrets := fmt.Sprintf("server:\n  token: %q\ndb:\n  token: %q\n", original.Server.Token, original.Database.Token)
+	secrets := fmt.Sprintf("server:\n  operator_token: %q\ndb:\n  token: %q\n", original.Server.OperatorToken, original.Database.Token)
 	if err := os.WriteFile(filepath.Join(dir, "secrets.yml"), []byte(secrets), 0o600); err != nil {
 		t.Fatalf("write generated config secrets: %v", err)
 	}
@@ -4443,8 +4706,8 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 		t.Fatalf("LoadConfigFromFile on generated YAML: %v", err)
 	}
 
-	if loaded.Server.Token != original.Server.Token {
-		t.Errorf("Round-trip Token: got %q, want %q", loaded.Server.Token, original.Server.Token)
+	if loaded.Server.OperatorToken != original.Server.OperatorToken {
+		t.Errorf("Round-trip Token: got %q, want %q", loaded.Server.OperatorToken, original.Server.OperatorToken)
 	}
 	if !reflect.DeepEqual(loaded.Server.SSL.LetsEncrypt.Domains, original.Server.SSL.LetsEncrypt.Domains) {
 		t.Errorf("Round-trip certificate domains: got %v, want %v", loaded.Server.SSL.LetsEncrypt.Domains, original.Server.SSL.LetsEncrypt.Domains)
@@ -4458,20 +4721,22 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if loaded.Notify.Email.SMTP.Host != original.Notify.Email.SMTP.Host ||
 		loaded.Notify.Email.SMTP.Port != original.Notify.Email.SMTP.Port ||
 		loaded.Notify.Email.SMTP.Username != original.Notify.Email.SMTP.Username ||
-		loaded.Notify.Email.SMTP.TLS != original.Notify.Email.SMTP.TLS ||
+		loaded.Notify.Email.SMTP.TLS.Mode != original.Notify.Email.SMTP.TLS.Mode ||
 		loaded.Notify.Email.From != original.Notify.Email.From ||
-		loaded.Notify.Email.ReplyTo != original.Notify.Email.ReplyTo {
+		loaded.Notify.Email.ReplyTo != original.Notify.Email.ReplyTo ||
+		!reflect.DeepEqual(loaded.Notify.Email.Events, original.Notify.Email.Events) {
 		t.Errorf("Round-trip email settings: got %+v, want %+v", loaded.Notify.Email, original.Notify.Email)
-	}
-	if !reflect.DeepEqual(loaded.Server.Metrics.DurationBuckets, original.Server.Metrics.DurationBuckets) ||
-		!reflect.DeepEqual(loaded.Server.Metrics.SizeBuckets, original.Server.Metrics.SizeBuckets) {
-		t.Errorf("Round-trip metrics buckets: duration=%v size=%v", loaded.Server.Metrics.DurationBuckets, loaded.Server.Metrics.SizeBuckets)
 	}
 	if strings.Contains(yamlContent, "must-not-be-written") {
 		t.Error("generated config exposed the SMTP password")
 	}
-	if findConfigNode(generated.Content[0], "scheduler.timezone") == nil || findConfigNode(generated.Content[0], "scheduler.ssl_renewal.schedule") == nil || findConfigNode(generated.Content[0], "scheduler.cookie_key_rotation.schedule") == nil {
-		t.Error("generated config did not emit flattened root scheduler settings")
+	if findConfigNode(generated.Content[0], "scheduler.timezone") == nil || findConfigNode(generated.Content[0], "scheduler.backup_hourly.schedule") == nil {
+		t.Error("generated config did not emit allowed flattened scheduler settings")
+	}
+	for _, key := range []string{"scheduler.catch_up_window", "scheduler.ssl_renewal", "scheduler.cookie_key_rotation", "scheduler.health_probe", "scheduler.public_ip_refresh.schedule"} {
+		if findConfigNode(generated.Content[0], key) != nil {
+			t.Errorf("generated config emitted unsupported scheduler key %q", key)
+		}
 	}
 	if strings.Contains(yamlContent, "server:\n  scheduler:") || strings.Contains(yamlContent, "    tasks:\n") {
 		t.Error("generated config retained the legacy nested scheduler layout")
@@ -4485,9 +4750,6 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if len(loaded.Security.Allowlist) != 2 || loaded.Security.Allowlist[0].CIDR != "127.0.0.1/32" || loaded.Security.Allowlist[1].Description != "internal net" {
 		t.Errorf("Round-trip Allowlist: got %+v", loaded.Security.Allowlist)
 	}
-	if loaded.Scheduler.SSLRenewal.Schedule != "0 0 * * *" {
-		t.Errorf("Round-trip Scheduler.SSLRenewal: got %+v", loaded.Scheduler.SSLRenewal)
-	}
 	if loaded.Scheduler.BackupHourly.Schedule != "@every 2h" || loaded.Scheduler.BackupHourly.Enabled == nil || *loaded.Scheduler.BackupHourly.Enabled {
 		t.Errorf("Round-trip Scheduler.BackupHourly: got %+v", loaded.Scheduler.BackupHourly)
 	}
@@ -4500,8 +4762,8 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if !loaded.Limit.MaxActiveRequests.Present || loaded.Limit.MaxActiveRequests.Value != 128 {
 		t.Errorf("Round-trip max_active_requests = %+v, want explicit 128", loaded.Limit.MaxActiveRequests)
 	}
-	if len(loaded.Server.Compression.Types) != 2 || loaded.Server.Compression.Types[1] != "application/json" {
-		t.Errorf("Round-trip Compression.Types: got %+v", loaded.Server.Compression.Types)
+	if loaded.Server.Compression.Level != 7 {
+		t.Errorf("Round-trip Compression.Level: got %d, want 7", loaded.Server.Compression.Level)
 	}
 	if len(loaded.Proxy.Trusted) != 1 || loaded.Proxy.Trusted[0] != "192.168.1.0/24" {
 		t.Errorf("Round-trip TrustedProxies.Trusted: got %+v", loaded.Proxy.Trusted)
@@ -4626,34 +4888,55 @@ func TestConfigManager_Start_StopCleanly(t *testing.T) {
 	stop()
 }
 
-// ─────────────────────────── categorizeChanges ───────────────────────────────
+// ───────────────────────── categorizeReloadChanges ──────────────────────────
 
 func TestCategorizeChanges_RestartRequired(t *testing.T) {
 	restartTriggers := []string{
 		"server.port",
 		"server.address",
+		"server.mode",
+		"server.daemonize",
+		"server.pid_file",
 		"server.ssl.enabled",
 		"server.ssl.cert",
 		"server.ssl.key",
 		"server.ssl.min_version",
-		"db.path",
-		"server.database.path",
 		"ssl.enabled",
 		"ssl.cert",
 		"ssl.key",
 		"ssl.min_version",
-		"config.dir",
-		"server.daemonize",
-		"server.pid",
-		"database.path",
+		"data.dir",
+		"cache.dir",
+		"logging.dir",
+		"backup.dir",
+		"db.url",
+		"db.pool.max_open",
+		"logging.audit_log.group",
+		"logging.audit_log.file",
 	}
 	for _, trigger := range restartTriggers {
-		hotReload, needsRestart := categorizeChanges([]string{trigger})
+		hotReload, gracefulReload, needsRestart := categorizeReloadChanges([]string{trigger})
 		if len(needsRestart) == 0 {
-			t.Errorf("categorizeChanges(%q): want in needsRestart, got hotReload", trigger)
+			t.Errorf("categorizeReloadChanges(%q): want in needsRestart, got hotReload", trigger)
 		}
-		if len(hotReload) != 0 {
-			t.Errorf("categorizeChanges(%q): should not be in hotReload", trigger)
+		if len(hotReload) != 0 || len(gracefulReload) != 0 {
+			t.Errorf("categorizeReloadChanges(%q): should not be hot or graceful", trigger)
+		}
+	}
+}
+
+func TestCategorizeChanges_NoLegacyRestartAliases(t *testing.T) {
+	for _, setting := range []string{
+		"server.pid",
+		"config.dir",
+		"database.driver",
+		"server.database.driver",
+		"log.dir",
+		"log.audit.file",
+		"log.audit.group",
+	} {
+		if requiresRestart(setting) {
+			t.Errorf("requiresRestart(%q) = true; legacy key must not act as a restart alias", setting)
 		}
 	}
 }
@@ -4667,83 +4950,92 @@ func TestCategorizeChanges_MaxActiveRequestsHotReloads(t *testing.T) {
 	}
 }
 
-func TestCategorizeChanges_RestartRequired_WholeSectionPrefixes(t *testing.T) {
+func TestCategorizeReloadChanges_RestartRequired_WholeSectionPrefixes(t *testing.T) {
 	// AI.md PART 12 requires restart only for TLS listener fields and database
 	// settings; ACME settings and TLS policy headers reload without a restart.
 	restartTriggers := []string{
 		"ssl.min_version",
-		"database.driver",
-		"database.host",
+		"db.driver",
+		"db.host",
 	}
 	for _, trigger := range restartTriggers {
-		hotReload, needsRestart := categorizeChanges([]string{trigger})
+		hotReload, gracefulReload, needsRestart := categorizeReloadChanges([]string{trigger})
 		if len(needsRestart) == 0 {
-			t.Errorf("categorizeChanges(%q): want in needsRestart, got hotReload", trigger)
+			t.Errorf("categorizeReloadChanges(%q): want in needsRestart, got hotReload", trigger)
 		}
-		if len(hotReload) != 0 {
-			t.Errorf("categorizeChanges(%q): should not be in hotReload", trigger)
+		if len(hotReload) != 0 || len(gracefulReload) != 0 {
+			t.Errorf("categorizeReloadChanges(%q): should not be hot or graceful", trigger)
 		}
 	}
 }
 
-func TestCategorizeChanges_HotReloadable(t *testing.T) {
+func TestCategorizeReloadChanges_HotReloadable(t *testing.T) {
 	hotKeys := []string{
-		"log.level",
-		"log.access.type",
+		"logging.level",
 		"cors",
 		"web.cors",
 		"branding.title",
 		"server.branding.title",
-		"server.ssl.letsencrypt.enabled",
-		"server.ssl.letsencrypt.email",
-		"server.ssl.hsts_max_age",
+		"ssl.letsencrypt.enabled",
+		"ssl.letsencrypt.email",
+		"web.hsts.max_age",
 	}
 	for _, key := range hotKeys {
-		hotReload, needsRestart := categorizeChanges([]string{key})
+		hotReload, _, needsRestart := categorizeReloadChanges([]string{key})
 		if len(hotReload) == 0 {
-			t.Errorf("categorizeChanges(%q): want in hotReload, got needsRestart", key)
+			t.Errorf("categorizeReloadChanges(%q): want in hotReload, got another category", key)
 		}
 		if len(needsRestart) != 0 {
-			t.Errorf("categorizeChanges(%q): should not be in needsRestart", key)
+			t.Errorf("categorizeReloadChanges(%q): should not be in needsRestart", key)
+		}
+	}
+	gracefulKeys := []string{"logging.access_log.format"}
+	for _, key := range gracefulKeys {
+		_, gracefulReload, needsRestart := categorizeReloadChanges([]string{key})
+		if len(gracefulReload) == 0 || len(needsRestart) != 0 {
+			t.Errorf("categorizeReloadChanges(%q): want gracefulReload, got another category", key)
 		}
 	}
 }
 
-func TestCategorizeChanges_Mixed(t *testing.T) {
+func TestCategorizeReloadChanges_Mixed(t *testing.T) {
 	changes := []string{"server.port", "logging.level", "cors"}
-	hotReload, needsRestart := categorizeChanges(changes)
+	hotReload, gracefulReload, needsRestart := categorizeReloadChanges(changes)
 	if len(hotReload) != 2 {
-		t.Errorf("categorizeChanges mixed: hotReload len: got %d, want 2", len(hotReload))
+		t.Errorf("categorizeReloadChanges mixed: hotReload len: got %d, want 2", len(hotReload))
 	}
 	if len(needsRestart) != 1 {
-		t.Errorf("categorizeChanges mixed: needsRestart len: got %d, want 1", len(needsRestart))
+		t.Errorf("categorizeReloadChanges mixed: needsRestart len: got %d, want 1", len(needsRestart))
+	}
+	if len(gracefulReload) != 0 {
+		t.Errorf("categorizeReloadChanges mixed: gracefulReload len: got %d, want 0", len(gracefulReload))
 	}
 }
 
-func TestCategorizeChanges_Empty(t *testing.T) {
-	hotReload, needsRestart := categorizeChanges(nil)
-	if len(hotReload) != 0 || len(needsRestart) != 0 {
-		t.Error("categorizeChanges(nil): want both slices empty")
+func TestCategorizeReloadChanges_Empty(t *testing.T) {
+	hotReload, gracefulReload, needsRestart := categorizeReloadChanges(nil)
+	if len(hotReload) != 0 || len(gracefulReload) != 0 || len(needsRestart) != 0 {
+		t.Error("categorizeReloadChanges(nil): want all slices empty")
 	}
 }
 
 func TestCategorizeReloadChanges(t *testing.T) {
 	hot, graceful, restart := categorizeReloadChanges([]string{
-		"log.level",
-		"log.audit.file",
-		"server.baseurl",
-		"limit.read_timeout",
+		"logging.level",
+		"logging.audit_log.file",
+		"server.base_path",
+		"limit.timeout.read",
 		"tor.enabled",
 		"tor.socks_port",
 		"server.port",
 	})
-	if len(hot) != 3 || !contains(hot, "log.level") || !contains(hot, "tor.enabled") || !contains(hot, "tor.socks_port") {
+	if len(hot) != 3 || !contains(hot, "logging.level") || !contains(hot, "tor.enabled") || !contains(hot, "tor.socks_port") {
 		t.Errorf("hot changes = %v", hot)
 	}
-	if len(graceful) != 2 || !contains(graceful, "server.baseurl") || !contains(graceful, "limit.read_timeout") {
+	if len(graceful) != 2 || !contains(graceful, "server.base_path") || !contains(graceful, "limit.timeout.read") {
 		t.Errorf("graceful changes = %v, want baseurl and read timeout", graceful)
 	}
-	if len(restart) != 2 || !contains(restart, "server.port") || !contains(restart, "log.audit.file") {
+	if len(restart) != 2 || !contains(restart, "server.port") || !contains(restart, "logging.audit_log.file") {
 		t.Errorf("restart changes = %v", restart)
 	}
 }
@@ -4782,10 +5074,10 @@ func TestCompareConfigs_AddressChange(t *testing.T) {
 func TestCompareConfigs_LoggingLevelChange(t *testing.T) {
 	a := DefaultConfig()
 	b := DefaultConfig()
-	b.Server.Logging.Level = "debug"
+	b.Logging.Level = "debug"
 	changes := compareConfigs(a, b)
-	if !contains(changes, "server.logs.level") {
-		t.Errorf("compareConfigs: expected server.logging.level in %v", changes)
+	if !contains(changes, "logging.level") {
+		t.Errorf("compareConfigs: expected canonical logging.level in %v", changes)
 	}
 }
 
@@ -4897,11 +5189,11 @@ func TestApplyConfigChanges_HotReloadUpdatesGlobal(t *testing.T) {
 
 	m := &ConfigManager{}
 	newCfg := DefaultConfig()
-	newCfg.Server.Logging.Level = "debug"
+	newCfg.Logging.Level = "debug"
 	m.applyConfigChanges(newCfg)
 
 	got := getCurrentConfig()
-	if got.Server.Logging.Level != "debug" {
+	if got.Logging.Level != "debug" || got.Server.Logging.Level != "debug" {
 		t.Errorf("applyConfigChanges hot-reload: Level: got %q, want debug", got.Server.Logging.Level)
 	}
 }
@@ -4916,16 +5208,16 @@ func TestApplyConfigChanges_InvokesRuntimeReloadHandler(t *testing.T) {
 	m := &ConfigManager{}
 	m.SetReloadHandler(func(cfg *AppConfig, changed []string) error {
 		called = true
-		if cfg.Server.BaseURL != "/nested" {
-			t.Errorf("runtime handler received baseurl %q", cfg.Server.BaseURL)
+		if cfg.Server.BasePath != "/nested" {
+			t.Errorf("runtime handler received baseurl %q", cfg.Server.BasePath)
 		}
-		if !contains(changed, "server.baseurl") {
+		if !contains(changed, "server.base_path") {
 			t.Errorf("runtime handler changes = %v", changed)
 		}
 		return nil
 	})
 	newCfg := DefaultConfig()
-	newCfg.Server.BaseURL = "/nested"
+	newCfg.Server.BasePath = "/nested"
 	m.applyConfigChanges(newCfg)
 	if !called {
 		t.Fatal("graceful change did not invoke runtime reload handler")
@@ -5044,9 +5336,9 @@ func TestGet_ReturnsCurrentConfig(t *testing.T) {
 	current.Server.Port = "9999"
 	mu.Unlock()
 
-	got := Get()
+	got := GetCurrentServerConfig()
 	if got.Server.Port != "9999" {
-		t.Errorf("Get().Server.Port = %s, want 9999", got.Server.Port)
+		t.Errorf("GetCurrentServerConfig().Server.Port = %s, want 9999", got.Server.Port)
 	}
 }
 
@@ -5088,17 +5380,22 @@ func TestTorConfig_YAMLRoundTrip(t *testing.T) {
 	cfg.Web.LLMs.CustomSections = []LLMCustomSection{{Title: "Project", Content: "Details"}}
 
 	generated := generateConfigYAML(cfg)
-	for _, want := range []string{"contact_email: \"contact@abc123def456.onion\"", "expose: true", "cli_min_version: \"2.0.0\"", "database_error:", "failures: 3", "disk_low:", "threshold_percent: 85", "custom_sections:", "Project", "Details"} {
+	for _, want := range []string{"contact_email: \"contact@abc123def456.onion\"", "expose: true", "cli_min_version: \"2.0.0\"", "disk_low:", "threshold: 85", "custom_sections:", "Project", "Details"} {
 		if !strings.Contains(generated, want) {
 			t.Errorf("generated YAML missing %q", want)
 		}
 	}
-	if strings.Contains(generated, "filter_by_cpe") {
-		t.Error("generated YAML contains the unsupported data.cve.filter_by_cpe key")
-	}
 	var generatedNode yaml.Node
 	if err := yaml.Unmarshal([]byte(generated), &generatedNode); err != nil {
-		t.Fatalf("parse generated Tor config: %v", err)
+		t.Fatalf("parse generated YAML: %v", err)
+	}
+	for _, obsolete := range []string{"notify.database_error", "notify.disk_low.enabled", "notify.disk_low.threshold_percent", "notify.disk_low.repeat"} {
+		if findConfigNode(generatedNode.Content[0], obsolete) != nil {
+			t.Errorf("generated YAML contains unsupported notification setting %q", obsolete)
+		}
+	}
+	if strings.Contains(generated, "data:\n  cve:") || strings.Contains(generated, "api_key:") {
+		t.Error("generated YAML contains obsolete NVD API configuration")
 	}
 	if enabled := findConfigNode(generatedNode.Content[0], "tor.enabled"); enabled == nil || enabled.Value != "true" || findConfigNode(generatedNode.Content[0], "tor.onion_address") != nil {
 		t.Error("generated YAML must use the canonical root Tor settings without a generated onion identity")
@@ -5117,7 +5414,7 @@ func TestTorConfigLoadsCanonicalRootSettings(t *testing.T) {
 
 func TestValidateConfigFallsThroughUnsupportedCacheURL(t *testing.T) {
 	rejectedURL := "jd" + "bc:redis://cache.internal/0?" + "pass" + "word=secret-" + "value"
-	configYAML := "cache:\n  url: " + rejectedURL + "\n"
+	configYAML := "db:\n  cache:\n    url: " + rejectedURL + "\n"
 	cfg, err := parseMergedConfig("server.yml", []byte(configYAML))
 	if err != nil {
 		t.Fatalf("parse invalid cache URL without stopping startup: %v", err)
@@ -5130,7 +5427,7 @@ func TestValidateConfigFallsThroughUnsupportedCacheURL(t *testing.T) {
 
 func TestValidateConfigWarningIncludesSourceLocation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
-	data := []byte("compression:\n  level: 0\n")
+	data := []byte("compression:\n  level: -1\n")
 	cfg, err := parseMergedConfig(path, data)
 	if err != nil {
 		t.Fatalf("parse config: %v", err)
@@ -5569,7 +5866,7 @@ func TestTrackingConfig_TypeName_Known(t *testing.T) {
 	}
 }
 
-func TestUnknownConfigKeysWarnOnceAndAllowDynamicEntries(t *testing.T) {
+func TestUnknownConfigKeysAreIgnoredAndDynamicEntriesRemain(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
 	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
 	secretData := []byte("server:\n  port: \"9123\"\n  address: {}\n")
@@ -5591,13 +5888,14 @@ geoip:
     custom-category: [US]
 contact:
   admin:
-    webhooks_generic: https://example.test/hook
+    webhooks_generic: "https://example.test/hook"
     webhooks:
-      legacy_receiver: https://legacy.example.test/hook
+      legacy_receiver: "https://legacy.example.test/hook"
 ssl:
   letsencrypt:
-    dns_credentials:
-      TEST_DNS_API_TOKEN: test-value
+    dns:
+      credentials:
+        TEST_DNS_API_TOKEN: test-value
 `)
 	var output bytes.Buffer
 	previous := slog.Default()
@@ -5621,7 +5919,7 @@ ssl:
 		if _, ok := cfg.Server.Contact.Admin.Webhooks.Custom["legacy_receiver"]; ok {
 			t.Error("noncanonical nested webhook transport was accepted")
 		}
-		if cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values["TEST_DNS_API_TOKEN"] != "test-value" {
+		if cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values["TEST_DNS_API_TOKEN"] != "test-value" {
 			t.Error("dynamic DNS credential name was not retained")
 		}
 		if cfg.Server.Port != DefaultConfig().Server.Port {
@@ -5631,15 +5929,15 @@ ssl:
 			t.Errorf("empty non-credential secret mapping changed server address to %q", cfg.Server.Address)
 		}
 	}
-	if count := strings.Count(output.String(), "unknown configuration key ignored"); count != 3 {
-		t.Errorf("unknown-key warning count = %d, want 3; output: %s", count, output.String())
+	if strings.Contains(output.String(), "unknown configuration key ignored") {
+		t.Errorf("unknown configuration keys were warned about: %s", output.String())
 	}
 	if count := strings.Count(output.String(), "non-credential configuration key ignored in secrets.yml"); count != 2 {
 		t.Errorf("non-credential warning count = %d, want 2; output: %s", count, output.String())
 	}
-	for _, want := range []string{"key=unknown_probe_key", "key=geoip.unknown_geoip_probe", "key=contact.admin.webhooks", "key=server.port", "key=server.address", "file=" + path, "file=" + secretPath, "line=2"} {
+	for _, want := range []string{"key=server.port", "key=server.address", "file=" + secretPath, "line=2"} {
 		if !strings.Contains(output.String(), want) {
-			t.Errorf("unknown-key warning missing %q: %s", want, output.String())
+			t.Errorf("secrets-file warning missing %q: %s", want, output.String())
 		}
 	}
 	if current, err := os.ReadFile(secretPath); err != nil || !bytes.Equal(current, secretData) {
@@ -5822,16 +6120,16 @@ func TestHelpPageContentForLanguage(t *testing.T) {
 	}
 }
 
-func TestValidateRemoteLoggingRequiresHTTPS(t *testing.T) {
+func TestValidateRemoteLoggingAllowsHTTPOnlyForPrivateLokiHosts(t *testing.T) {
 	defaults := DefaultConfig().Server.Logging.Remote
 
 	remote := RemoteLoggingConfig{}
 	remote.Loki.Enabled = true
-	remote.Loki.PushURL = "http://logs.example/loki/api/v1/push"
+	remote.Loki.PushURL = "http://1.1.1.1/loki/api/v1/push"
 	remote.Loki.Auth.Type = "none"
 	validateRemoteLogging(&remote, defaults)
 	if remote.Loki.Enabled {
-		t.Fatal("Loki accepted an HTTP push URL")
+		t.Fatal("Loki accepted HTTP to a public host")
 	}
 
 	remote.Loki.Enabled = true
@@ -5839,6 +6137,45 @@ func TestValidateRemoteLoggingRequiresHTTPS(t *testing.T) {
 	validateRemoteLogging(&remote, defaults)
 	if !remote.Loki.Enabled {
 		t.Fatal("Loki rejected a valid HTTPS push URL")
+	}
+}
+
+func TestValidateRemoteLoggingAcceptsPrivateLokiHTTP(t *testing.T) {
+	defaults := DefaultConfig().Server.Logging.Remote
+	for _, host := range []string{"127.0.0.1", "10.0.0.8", "fd00::10"} {
+		t.Run(host, func(t *testing.T) {
+			remote := RemoteLoggingConfig{}
+			remote.Loki.Enabled = true
+			remote.Loki.PushURL = "http://" + net.JoinHostPort(host, "3100") + "/loki/api/v1/push"
+			remote.Loki.Auth.Type = "none"
+			validateRemoteLogging(&remote, defaults)
+			if !remote.Loki.Enabled {
+				t.Fatal("Loki rejected private-network HTTP")
+			}
+		})
+	}
+}
+
+func TestValidateRemoteLoggingRejectsTLSUnixSocket(t *testing.T) {
+	defaults := DefaultConfig().Server.Logging.Remote
+	for _, test := range []struct {
+		name      string
+		transport string
+		want      bool
+	}{
+		{name: "udp socket", transport: "udp", want: true},
+		{name: "tcp socket", transport: "tcp", want: true},
+		{name: "tls socket", transport: "tls"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			remote := RemoteLoggingConfig{Syslog: SyslogRemoteConfig{
+				Enabled: true, Address: "/run/ipgaze/syslog.sock", Transport: test.transport,
+			}}
+			validateRemoteLogging(&remote, defaults)
+			if remote.Syslog.Enabled != test.want {
+				t.Fatalf("syslog enabled = %t, want %t", remote.Syslog.Enabled, test.want)
+			}
+		})
 	}
 }
 

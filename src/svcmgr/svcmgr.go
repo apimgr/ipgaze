@@ -49,16 +49,16 @@ const (
 	ServiceContainer
 )
 
-// Service provides service management operations.
-type Service struct {
+// SystemServiceManager provides operating-system service management operations.
+type SystemServiceManager struct {
 	language string
 }
 
-// NewSystemServiceManager returns a ready-to-use Service.
-func NewSystemServiceManager() *Service { return &Service{} }
+// NewSystemServiceManager returns a ready-to-use system service manager.
+func NewSystemServiceManager() *SystemServiceManager { return &SystemServiceManager{} }
 
-// SetLanguage selects the locale used by service-manager CLI output.
-func (s *Service) SetLanguage(language string) { s.language = language }
+// SetOutputLanguage selects the locale used by service-manager CLI output.
+func (s *SystemServiceManager) SetOutputLanguage(language string) { s.language = language }
 
 func serviceText(language, key string, values ...string) string {
 	return i18n.TranslateFormat(language, key, values...)
@@ -258,13 +258,13 @@ func resolvedServiceDirectories(resolved []paths.Directories) paths.Directories 
 	return paths.GetDirectories()
 }
 
-// Install installs, enables, and starts the service.
-func (s *Service) Install() error {
-	return s.InstallWithDirectories(paths.GetDirectories())
+// InstallSystemService installs, enables, and starts the system service.
+func (s *SystemServiceManager) InstallSystemService() error {
+	return s.InstallSystemServiceWithDirectories(paths.GetDirectories())
 }
 
-// InstallWithDirectories installs, enables, and starts a service using resolved application paths.
-func (s *Service) InstallWithDirectories(dirs paths.Directories) error {
+// InstallSystemServiceWithDirectories installs and starts the service using resolved application paths.
+func (s *SystemServiceManager) InstallSystemServiceWithDirectories(dirs paths.Directories) error {
 	serviceType := DetectServiceManager()
 
 	switch serviceType {
@@ -287,6 +287,9 @@ func (s *Service) InstallWithDirectories(dirs paths.Directories) error {
 	case ServiceS6:
 		return installS6(s.language, dirs)
 	case ServiceWindows:
+		if !isWindowsProcessElevated() {
+			return installWindowsUserTask(s.language, dirs)
+		}
 		return installWindows(s.language, dirs)
 	case ServiceBSDRC:
 		return installBSDRC(s.language)
@@ -295,9 +298,9 @@ func (s *Service) InstallWithDirectories(dirs paths.Directories) error {
 	}
 }
 
-// RefreshInstalledDefinition updates an installed service definition without
+// RefreshSystemServiceDefinition updates an installed service definition without
 // restarting its running process.
-func (s *Service) RefreshInstalledDefinition(directories ...paths.Directories) error {
+func (s *SystemServiceManager) RefreshSystemServiceDefinition(directories ...paths.Directories) error {
 	dirs := paths.GetDirectories()
 	if len(directories) > 0 {
 		dirs = directories[0]
@@ -523,15 +526,15 @@ run_rc_command "$1"
 		appName, orgName, appName, orgName, appName)
 }
 
-// Uninstall stops, disables, removes the service file, deletes ALL data, and removes the OS user.
+// UninstallSystemService stops and removes the service and its application data.
 // Confirmation is always required before proceeding.
-func (s *Service) Uninstall() error {
-	return s.UninstallWithDirectories(paths.GetDirectories())
+func (s *SystemServiceManager) UninstallSystemService() error {
+	return s.UninstallSystemServiceWithDirectories(paths.GetDirectories())
 }
 
-// UninstallWithDirectories removes the service and the paths resolved for the
+// UninstallSystemServiceWithDirectories removes the service and paths resolved for the
 // current command invocation.
-func (s *Service) UninstallWithDirectories(dirs paths.Directories) error {
+func (s *SystemServiceManager) UninstallSystemServiceWithDirectories(dirs paths.Directories) error {
 	serviceType := DetectServiceManager()
 
 	confirmed, err := terminal.PromptBoolean(
@@ -546,15 +549,15 @@ func (s *Service) UninstallWithDirectories(dirs paths.Directories) error {
 		fmt.Println(i18n.Translate(s.language, "cli.service_operation_aborted"))
 		return nil
 	}
-	status, err := s.StatusDetails()
+	status, err := s.GetSystemServiceStatusDetails()
 	if err != nil {
 		return fmt.Errorf("inspect service before uninstall: %w", err)
 	}
-	stop := s.Stop
+	stop := s.StopSystemService
 	if serviceType == ServiceLaunchd && !shouldUseUserLaunchAgent() {
 		stop = func() error { return nil }
 	}
-	if err := prepareServiceUninstall(status, stop, s.Disable); err != nil {
+	if err := prepareServiceUninstall(status, stop, s.DisableSystemService); err != nil {
 		return fmt.Errorf("prepare service uninstall: %w", err)
 	}
 
@@ -586,16 +589,16 @@ func (s *Service) UninstallWithDirectories(dirs paths.Directories) error {
 	}
 }
 
-// Disable stops and disables the service, keeping all data and config.
-func (s *Service) Disable() error {
-	status, err := s.StatusDetails()
+// DisableSystemService stops and disables the service, keeping all data and config.
+func (s *SystemServiceManager) DisableSystemService() error {
+	status, err := s.GetSystemServiceStatusDetails()
 	if err != nil {
 		return fmt.Errorf("inspect service before disable: %w", err)
 	}
 	serviceType := DetectServiceManager()
 	if (serviceType != ServiceLaunchd && serviceType != ServiceRunit && serviceType != ServiceS6) ||
 		(serviceType == ServiceLaunchd && shouldUseUserLaunchAgent()) {
-		if err := stopRunningService(status, s.Stop); err != nil {
+		if err := stopRunningService(status, s.StopSystemService); err != nil {
 			return fmt.Errorf("stop service before disable: %w", err)
 		}
 	}
@@ -621,15 +624,20 @@ func (s *Service) Disable() error {
 	case ServiceS6:
 		return disableS6()
 	case ServiceLaunchd:
+		if !status.Installed {
+			return ErrServiceNotInstalled
+		}
 		if shouldUseUserLaunchAgent() {
 			return disableLaunchAgent()
 		}
-		if !shouldUnloadLaunchd(status) {
-			return nil
+		if shouldUnloadLaunchd(status) {
+			if err := exec.Command("launchctl", "unload", launchdPlistPath()).Run(); err != nil {
+				return err
+			}
 		}
-		return exec.Command("launchctl", "unload", launchdPlistPath()).Run()
+		return exec.Command("launchctl", "disable", "system/"+launchdLabel()).Run()
 	case ServiceWindows:
-		return exec.Command("sc.exe", "config", appName, "start=", "disabled").Run()
+		return disableWindowsService()
 	case ServiceBSDRC:
 		return exec.Command("sysrc", appName+"_enable=NO").Run()
 	default:
@@ -637,8 +645,8 @@ func (s *Service) Disable() error {
 	}
 }
 
-// Start starts the service via the detected service manager.
-func (s *Service) Start() error {
+// StartSystemService starts the service through its detected service manager.
+func (s *SystemServiceManager) StartSystemService() error {
 	serviceType := DetectServiceManager()
 
 	switch serviceType {
@@ -669,8 +677,8 @@ func (s *Service) Start() error {
 	}
 }
 
-// Stop stops the service via the detected service manager.
-func (s *Service) Stop() error {
+// StopSystemService stops the service through its detected service manager.
+func (s *SystemServiceManager) StopSystemService() error {
 	serviceType := DetectServiceManager()
 
 	switch serviceType {
@@ -701,8 +709,8 @@ func (s *Service) Stop() error {
 	}
 }
 
-// Restart restarts the service.
-func (s *Service) Restart() error {
+// RestartSystemService restarts the service.
+func (s *SystemServiceManager) RestartSystemService() error {
 	serviceType := DetectServiceManager()
 
 	switch serviceType {
@@ -723,7 +731,7 @@ func (s *Service) Restart() error {
 		if shouldUseUserLaunchAgent() {
 			return restartLaunchAgent()
 		}
-		return restartLaunchd(s.Stop, s.Start)
+		return restartLaunchd(s.StopSystemService, s.StartSystemService)
 	case ServiceWindows:
 		return restartWindowsService()
 	case ServiceBSDRC:
@@ -733,8 +741,8 @@ func (s *Service) Restart() error {
 	}
 }
 
-// Reload reloads service configuration without a full restart.
-func (s *Service) Reload() error {
+// ReloadSystemService reloads service configuration without a full restart.
+func (s *SystemServiceManager) ReloadSystemService() error {
 	serviceType := DetectServiceManager()
 	installed := serviceInstalledFor(serviceType, isStatOK, func() bool {
 		return runtime.GOOS == "windows" && exec.Command("sc.exe", "query", appName).Run() == nil
@@ -780,6 +788,21 @@ func IsInstalled() bool {
 	})
 }
 
+// IsCurrentUserServiceInstalled reports whether the current unprivileged user
+// owns an installed service definition that can be removed without elevation.
+func IsCurrentUserServiceInstalled() bool {
+	switch DetectServiceManager() {
+	case ServiceSystemd:
+		return shouldUseUserSystemd() && isStatOK(systemdUserUnitPath())
+	case ServiceLaunchd:
+		return shouldUseUserLaunchAgent() && isStatOK(launchAgentPlistPath())
+	case ServiceWindows:
+		return !isWindowsProcessElevated() && !windowsSystemServiceInstalled() && windowsUserTaskInstalled()
+	default:
+		return false
+	}
+}
+
 func serviceInstalledFor(serviceType ServiceType, pathExists func(string) bool, windowsQuery func() bool) bool {
 	var path string
 	switch serviceType {
@@ -802,7 +825,7 @@ func serviceInstalledFor(serviceType ServiceType, pathExists func(string) bool, 
 			path = launchdPlistPath()
 		}
 	case ServiceWindows:
-		return windowsQuery()
+		return windowsQuery() || windowsUserTaskInstalled()
 	case ServiceBSDRC:
 		path = filepath.Join("/usr/local/etc/rc.d", appName)
 	default:
@@ -811,20 +834,22 @@ func serviceInstalledFor(serviceType ServiceType, pathExists func(string) bool, 
 	return path != "" && pathExists(path)
 }
 
-// StatusInfo reports current service state without formatting it for a CLI.
-type StatusInfo struct {
+// SystemServiceStatusInfo reports current service state without formatting it for a CLI.
+type SystemServiceStatusInfo struct {
 	Available bool
 	Installed bool
+	Loaded    bool
 	State     string
 	AutoStart string
 	PID       string
 }
 
-// StatusDetails reads current service state for localized CLI output.
-func (s *Service) StatusDetails() (StatusInfo, error) {
+// GetSystemServiceStatusDetails reads current service state for localized CLI output.
+func (s *SystemServiceManager) GetSystemServiceStatusDetails() (SystemServiceStatusInfo, error) {
 	serviceType := DetectServiceManager()
 
 	var installed bool
+	var loaded bool
 	state := "stopped"
 	autostart := "disabled"
 	pid := ""
@@ -845,7 +870,7 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		activeArgs := append(append([]string(nil), prefix...), "is-active", appName)
 		active, err := serviceStatusQuery(activeArgs, "inactive")
 		if err != nil {
-			return StatusInfo{}, err
+			return SystemServiceStatusInfo{}, err
 		}
 		if strings.TrimSpace(string(active)) == "active" {
 			state = "running"
@@ -853,7 +878,7 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		enabledArgs := append(append([]string(nil), prefix...), "is-enabled", appName)
 		enabled, err := serviceStatusQuery(enabledArgs, "disabled")
 		if err != nil {
-			return StatusInfo{}, err
+			return SystemServiceStatusInfo{}, err
 		}
 		if strings.TrimSpace(string(enabled)) == "enabled" {
 			autostart = "enabled"
@@ -861,7 +886,7 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		pidArgs := append(append([]string(nil), prefix...), "show", appName, "--property=MainPID", "--value")
 		pidOutput, err := serviceStatusQuery(pidArgs)
 		if err != nil {
-			return StatusInfo{}, err
+			return SystemServiceStatusInfo{}, err
 		}
 		if value := strings.TrimSpace(string(pidOutput)); value != "" && value != "0" {
 			pid = value
@@ -873,14 +898,14 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		}
 		statusOutput, err := serviceStatusQuery([]string{"rc-service", appName, "status"}, "stopped", "inactive")
 		if err != nil {
-			return StatusInfo{}, err
+			return SystemServiceStatusInfo{}, err
 		}
 		if status := strings.ToLower(string(statusOutput)); !strings.Contains(status, "stopped") && !strings.Contains(status, "inactive") {
 			state = "running"
 		}
 		out, err := serviceStatusQuery([]string{"rc-update", "show", "default"})
 		if err != nil {
-			return StatusInfo{}, err
+			return SystemServiceStatusInfo{}, err
 		}
 		if strings.Contains(string(out), appName) {
 			autostart = "enabled"
@@ -893,7 +918,7 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		}
 		out, err := serviceStatusQuery([]string{"service", appName, "status"}, "is stopped", "not running")
 		if err != nil {
-			return StatusInfo{}, err
+			return SystemServiceStatusInfo{}, err
 		}
 		if !strings.Contains(strings.ToLower(string(out)), "stopped") && !strings.Contains(strings.ToLower(string(out)), "not running") {
 			state = "running"
@@ -913,10 +938,11 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		}
 		out, err := serviceStatusQuery([]string{"sv", "status", runitServiceLinkPath()}, "down:")
 		if err != nil {
-			return StatusInfo{}, err
+			return SystemServiceStatusInfo{}, err
 		}
 		if strings.HasPrefix(strings.TrimSpace(string(out)), "run:") {
 			state = "running"
+			pid = parseServicePID(string(out))
 		}
 		if isStatOK(runitServiceLinkPath()) {
 			autostart = "enabled"
@@ -929,11 +955,12 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		servicePath := filepath.Join(s6ScanDirectory(), appName)
 		out, err := serviceStatusQuery([]string{"s6-svstat", servicePath})
 		if err != nil {
-			return StatusInfo{}, err
+			return SystemServiceStatusInfo{}, err
 		}
 		status := strings.ToLower(string(out))
 		if strings.Contains(status, " up ") || strings.Contains(status, " (pid ") {
 			state = "running"
+			pid = parseServicePID(string(out))
 		}
 		if s6ServiceEnabled(servicePath) {
 			autostart = "enabled"
@@ -947,12 +974,13 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 			}
 			out, err := serviceStatusQuery([]string{"launchctl", "print", launchAgentDomain() + "/" + launchdLabel()}, "could not find service", "service not found")
 			if err != nil {
-				return StatusInfo{}, err
+				return SystemServiceStatusInfo{}, err
 			}
 			state, pid = launchAgentProcessStatus(string(out))
+			loaded = true
 			out, err = serviceStatusQuery([]string{"launchctl", "print-disabled", launchAgentDomain()})
 			if err != nil {
-				return StatusInfo{}, err
+				return SystemServiceStatusInfo{}, err
 			}
 			if launchAgentEnabled(string(out), launchdLabel()) {
 				autostart = "enabled"
@@ -963,32 +991,55 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		if !installed {
 			break
 		}
-		out, err := serviceStatusQuery([]string{"launchctl", "list", launchdLabel()}, "could not find service", "service not found")
-		if err != nil {
-			return StatusInfo{}, err
-		}
-		if strings.TrimSpace(string(out)) != "" {
+		out, queryErr := exec.Command("launchctl", "list", launchdLabel()).CombinedOutput()
+		if queryErr != nil {
+			lower := strings.ToLower(string(out))
+			if !strings.Contains(lower, "could not find service") && !strings.Contains(lower, "service not found") {
+				return SystemServiceStatusInfo{}, fmt.Errorf("launchctl status query failed: %w: %s", queryErr, strings.TrimSpace(string(out)))
+			}
+		} else {
+			loaded = true
 			state, pid = launchdProcessStatus(string(out))
+		}
+		out, err := serviceStatusQuery([]string{"launchctl", "print-disabled", "system"})
+		if err != nil {
+			return SystemServiceStatusInfo{}, err
+		}
+		if launchdServiceEnabled(string(out), launchdLabel()) {
 			autostart = "enabled"
 		}
 	case ServiceWindows:
-		out, err := serviceStatusQuery([]string{"sc.exe", "query", appName}, "1060")
-		if err != nil {
-			return StatusInfo{}, err
-		}
-		installed = !strings.Contains(string(out), "1060")
-		if !installed {
-			break
-		}
-		if strings.Contains(string(out), "RUNNING") {
-			state = "running"
-		}
-		cfgOut, err := serviceStatusQuery([]string{"sc.exe", "qc", appName})
-		if err != nil {
-			return StatusInfo{}, err
-		}
-		if strings.Contains(string(cfgOut), "AUTO_START") {
-			autostart = "enabled"
+		if windowsSystemServiceInstalled() {
+			out, err := serviceStatusQuery([]string{"sc.exe", "queryex", appName})
+			if err != nil {
+				return SystemServiceStatusInfo{}, err
+			}
+			installed = true
+			if strings.Contains(string(out), "RUNNING") {
+				state = "running"
+				pid = parseServicePID(string(out))
+			}
+			cfgOut, err := serviceStatusQuery([]string{"sc.exe", "qc", appName})
+			if err != nil {
+				return SystemServiceStatusInfo{}, err
+			}
+			if strings.Contains(string(cfgOut), "AUTO_START") {
+				autostart = "enabled"
+			}
+		} else {
+			var running, enabled bool
+			var err error
+			installed, running, enabled, err = windowsUserTaskInfo()
+			if err != nil {
+				return SystemServiceStatusInfo{}, err
+			}
+			if running {
+				state = "running"
+				pid = windowsProcessIDForCurrentExecutable()
+			}
+			if installed && enabled {
+				autostart = "enabled"
+			}
 		}
 	case ServiceBSDRC:
 		installed = isStatOK(fmt.Sprintf("/usr/local/etc/rc.d/%s", appName))
@@ -997,37 +1048,37 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		}
 		out, err := serviceStatusQuery([]string{"service", appName, "status"}, "not running", "is stopped")
 		if err != nil {
-			return StatusInfo{}, err
+			return SystemServiceStatusInfo{}, err
 		}
 		if !strings.Contains(strings.ToLower(string(out)), "not running") && !strings.Contains(strings.ToLower(string(out)), "stopped") {
 			state = "running"
 		}
 		out, err = serviceStatusQuery([]string{"sysrc", "-n", appName + "_enable"})
 		if err != nil {
-			return StatusInfo{}, err
+			return SystemServiceStatusInfo{}, err
 		}
 		if strings.EqualFold(strings.TrimSpace(string(out)), "yes") {
 			autostart = "enabled"
 		}
 		pid = readPIDFile(fmt.Sprintf("/var/run/%s/%s/%s.pid", orgName, appName, appName))
 	default:
-		return StatusInfo{}, fmt.Errorf("unsupported service manager")
+		return SystemServiceStatusInfo{}, fmt.Errorf("unsupported service manager")
 	}
-	return StatusInfo{Available: true, Installed: installed, State: state, AutoStart: autostart, PID: pid}, nil
+	return SystemServiceStatusInfo{Available: true, Installed: installed, Loaded: loaded, State: state, AutoStart: autostart, PID: pid}, nil
 }
 
-// Status prints current service status to stdout in the canonical format
+// PrintSystemServiceStatus prints current service status to stdout in the canonical format
 // from AI.md PART 23 "Service Help Output": Service/State/Auto-start/PID.
-func (s *Service) Status() error {
-	status, err := s.StatusDetails()
+func (s *SystemServiceManager) PrintSystemServiceStatus() error {
+	status, err := s.GetSystemServiceStatusDetails()
 	if err != nil {
 		return err
 	}
-	fmt.Print(s.formatStatus(status))
+	fmt.Print(s.formatSystemServiceStatus(status))
 	return nil
 }
 
-func (s *Service) formatStatus(status StatusInfo) string {
+func (s *SystemServiceManager) formatSystemServiceStatus(status SystemServiceStatusInfo) string {
 	installedText := i18n.Translate(s.language, "cli.service_status_not_installed")
 	if status.Installed {
 		installedText = i18n.Translate(s.language, "cli.service_status_installed")
@@ -1345,13 +1396,7 @@ func launchAgentProcessStatus(output string) (string, string) {
 }
 
 func launchAgentEnabled(output, label string) bool {
-	needle := `"` + label + `" => enabled`
-	for _, line := range strings.Split(output, "\n") {
-		if strings.TrimSpace(line) == needle {
-			return true
-		}
-	}
-	return false
+	return launchdServiceEnabled(output, label)
 }
 
 func uninstallLaunchAgent(dirs paths.Directories, language string) error {
@@ -1978,6 +2023,11 @@ func enableSysVinitServiceWith(run func(...string) error) error {
 func uninstallSysVinit(dirs paths.Directories, language string) error {
 	initPath := fmt.Sprintf("/etc/init.d/%s", appName)
 	binaryPath := GetBinaryPath()
+	if err := removeSysVinitAutostartWith(commandAvailable("update-rc.d"), commandAvailable("chkconfig"), func(args ...string) error {
+		return exec.Command(args[0], args[1:]...).Run()
+	}); err != nil {
+		return fmt.Errorf("remove SysVinit autostart entries: %w", err)
+	}
 
 	if err := os.Remove(initPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove init script: %w", err)
@@ -1992,6 +2042,29 @@ func uninstallSysVinit(dirs paths.Directories, language string) error {
 
 	fmt.Println(serviceText(language, "cli.service_uninstalled_delete_binary", "command", "rm", "path", binaryPath))
 	return nil
+}
+
+func removeSysVinitAutostartWith(updateRC, chkconfig bool, run func(...string) error) error {
+	var updateErr error
+	if updateRC {
+		updateErr = run("update-rc.d", "-f", appName, "remove")
+		if updateErr == nil {
+			return nil
+		}
+	}
+	if chkconfig {
+		if err := run("chkconfig", "--del", appName); err == nil {
+			return nil
+		} else if updateErr != nil {
+			return errors.Join(fmt.Errorf("update-rc.d: %w", updateErr), fmt.Errorf("chkconfig: %w", err))
+		} else {
+			return err
+		}
+	}
+	if updateErr != nil {
+		return updateErr
+	}
+	return fmt.Errorf("no supported SysVinit autostart manager is available")
 }
 
 // installRunit creates a runit service directory.
@@ -2103,6 +2176,9 @@ func installLaunchd(language string) error {
 			return fmt.Errorf("failed to copy binary: %w", err)
 		}
 	}
+	if err := exec.Command("launchctl", "enable", "system/"+label).Run(); err != nil {
+		return fmt.Errorf("enable launchd service: %w", err)
+	}
 
 	// Per spec: --install installs, enables, AND starts the service.
 	if err := exec.Command("launchctl", "load", plistPath).Run(); err != nil {
@@ -2199,6 +2275,37 @@ func installWindows(language string, resolved ...paths.Directories) error {
 	return nil
 }
 
+func installWindowsUserTask(language string, dirs paths.Directories) error {
+	binaryPath, err := currentBinaryPath()
+	if err != nil {
+		return err
+	}
+	for _, directory := range []string{dirs.Config, dirs.Data, dirs.Cache, dirs.Logs, dirs.Backup} {
+		if directory == "" {
+			continue
+		}
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return fmt.Errorf("create user service directory %s: %w", directory, err)
+		}
+	}
+	if err := createWindowsUserTask(binaryPath); err != nil {
+		return fmt.Errorf("create Windows user logon task: %w", err)
+	}
+	if err := startWindowsUserTask(); err != nil {
+		startErr := fmt.Errorf("start Windows user logon task: %w", err)
+		if cleanupErr := exec.Command("schtasks.exe", "/Delete", "/TN", appName, "/F").Run(); cleanupErr != nil {
+			return errors.Join(startErr, fmt.Errorf("remove failed Windows user logon task: %w", cleanupErr))
+		}
+		return startErr
+	}
+	fmt.Println(serviceText(language, "cli.service_user_installed", "path", "Task Scheduler: "+appName))
+	return nil
+}
+
+func createWindowsUserTask(binaryPath string) error {
+	return exec.Command("schtasks.exe", windowsUserTaskCreateArgs(binaryPath)...).Run()
+}
+
 func grantWindowsServiceControl() error {
 	sidOutput, err := exec.Command("sc.exe", "showsid", appName).CombinedOutput()
 	if err != nil {
@@ -2279,6 +2386,19 @@ func addWindowsServiceControlACE(sddl, serviceSID string) (string, error) {
 // uninstallWindows removes a Windows service and all its data.
 func uninstallWindows(dirs paths.Directories, language string) error {
 	binaryPath := GetBinaryPath()
+	if !windowsSystemServiceInstalled() {
+		if !windowsUserTaskInstalled() {
+			return ErrServiceNotInstalled
+		}
+		if err := exec.Command("schtasks.exe", "/Delete", "/TN", appName, "/F").Run(); err != nil {
+			return fmt.Errorf("delete Windows user logon task: %w", err)
+		}
+		if err := deleteAllData(dirs); err != nil {
+			return err
+		}
+		fmt.Println(serviceText(language, "cli.service_user_uninstalled"))
+		return nil
+	}
 	if err := exec.Command("sc.exe", "delete", appName).Run(); err != nil {
 		return fmt.Errorf("failed to delete Windows service: %w", err)
 	}

@@ -67,13 +67,13 @@ func removeOwnedSystemAccount(markerPath, name, platform string, lookup accountL
 	if err != nil {
 		return err
 	}
-	if account.ok && (account.uid != marker.UID || account.gid != marker.GID) {
+	if marker.UserCreated && account.ok && (account.uid != marker.UID || account.gid != marker.GID) {
 		return fmt.Errorf("service account no longer matches its ownership marker")
 	}
-	if group.ok && group.gid != marker.GID {
+	if marker.GroupCreated && group.ok && group.gid != marker.GID {
 		return fmt.Errorf("service group no longer matches its ownership marker")
 	}
-	if account.ok {
+	if marker.UserCreated && account.ok {
 		command, args, err := accountRemovalCommand(platform, name, false)
 		if err != nil {
 			return err
@@ -82,7 +82,7 @@ func removeOwnedSystemAccount(markerPath, name, platform string, lookup accountL
 			return fmt.Errorf("remove owned service account: %w", err)
 		}
 	}
-	if group.ok {
+	if marker.GroupCreated && group.ok {
 		command, args, err := accountRemovalCommand(platform, name, true)
 		if err != nil {
 			return err

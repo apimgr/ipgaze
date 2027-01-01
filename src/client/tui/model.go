@@ -55,32 +55,57 @@ const (
 	statePortLoading
 	statePortResult
 	statePortError
+	stateOwnerTokens
+	stateUpdateChecking
+	stateUpdateResult
+	stateUpdateConfirm
+	stateUpdateInstalling
+	stateUpdateError
 	stateHelp
 )
 
 type menuAction string
 
 const (
-	menuLookup    menuAction = "lookup"
-	menuPortCheck menuAction = "port-check"
+	menuLookup      menuAction = "lookup"
+	menuPortCheck   menuAction = "port-check"
+	menuOwnerTokens menuAction = "owner-tokens"
+	menuUpdateCheck menuAction = "update-check"
 )
 
-var menuActions = []menuAction{menuLookup, menuPortCheck}
+var menuActions = []menuAction{menuLookup, menuPortCheck, menuOwnerTokens, menuUpdateCheck}
 
 // Model is the bubbletea model for the ipgaze TUI.
 type Model struct {
-	spinner     spinner.Model
-	state       state
-	data        *IPData
-	errMsg      string
-	menuCursor  int
-	portInput   string
-	portError   string
-	lookupInput string
-	lookupError string
-	portResult  *PortCheckData
-	portCheck   func(uint64) tea.Cmd
-	lookupIP    func(string) tea.Cmd
+	spinner                spinner.Model
+	state                  state
+	data                   *IPData
+	errMsg                 string
+	menuCursor             int
+	portInput              string
+	portError              string
+	lookupInput            string
+	lookupError            string
+	portResult             *PortCheckData
+	portCheck              func(uint64) tea.Cmd
+	lookupIP               func(string) tea.Cmd
+	ownerTokenCommands     OwnerTokenCommands
+	updateCheck            func() tea.Cmd
+	updateInstall          func() tea.Cmd
+	updateMessage          string
+	updateError            string
+	ownerTokenList         *api.OwnerTokenList
+	ownerTokenCursor       int
+	ownerTokenLoading      bool
+	ownerTokenErr          string
+	ownerTokenMessage      string
+	ownerTokenSecret       string
+	ownerTokenPrompt       string
+	ownerTokenInput        string
+	ownerTokenConfirm      string
+	ownerTokenPendingID    string
+	ownerTokenPendingName  string
+	ownerTokenPendingScope string
 	// lang is the resolved locale used for every user-facing string.
 	lang       string
 	binaryName string
@@ -138,6 +163,18 @@ type PortCheckErrorMsg struct {
 	Err error
 }
 
+// UpdateCheckResultMsg carries the localized result of a client update check.
+type UpdateCheckResultMsg struct {
+	Message string
+	Err     error
+}
+
+// UpdateInstallResultMsg carries the localized result of an update install.
+type UpdateInstallResultMsg struct {
+	Message string
+	Err     error
+}
+
 // newModel creates a new TUI Model in the main menu, using the detected
 // terminal size for its initial responsive layout.
 func newModel() Model {
@@ -186,10 +223,20 @@ func (m *Model) SetLookupCommand(lookup func(string) tea.Cmd) {
 	m.lookupIP = lookup
 }
 
+// SetUpdateCheckCommand wires the asynchronous client update check.
+func (m *Model) SetUpdateCheckCommand(check func() tea.Cmd) {
+	m.updateCheck = check
+}
+
+// SetUpdateInstallCommand wires the confirmed asynchronous update installation.
+func (m *Model) SetUpdateInstallCommand(install func() tea.Cmd) {
+	m.updateInstall = install
+}
+
 // ViewInventory lists the server-facing commands represented in the main menu,
 // in the same order as the CLI help examples.
 func ViewInventory() []string {
-	return []string{string(menuLookup), string(menuPortCheck)}
+	return []string{string(menuLookup), string(menuPortCheck), string(menuOwnerTokens), string(menuUpdateCheck), "update-install"}
 }
 
 // Init starts the spinner tick and any initial fetch commands.
@@ -310,7 +357,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resize(msg.Width, msg.Height)
 
 	case spinner.TickMsg:
-		if m.state == stateLoading || m.state == stateLookupLoading || m.state == statePortLoading {
+		if m.state == stateLoading || m.state == stateLookupLoading || m.state == statePortLoading || m.state == stateUpdateChecking || m.state == stateUpdateInstalling || (m.state == stateOwnerTokens && m.ownerTokenLoading) {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			return m, cmd
@@ -349,6 +396,73 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.state = statePortError
 		} else if m.state == stateHelp && m.previousState == statePortLoading {
 			m.previousState = statePortError
+		}
+
+	case UpdateCheckResultMsg:
+		if msg.Err != nil {
+			m.updateError = errorStatusMessage(msg.Err)
+			m.updateMessage = ""
+			m.state = stateUpdateError
+		} else {
+			m.updateMessage = msg.Message
+			m.updateError = ""
+			m.state = stateUpdateResult
+		}
+
+	case UpdateInstallResultMsg:
+		if msg.Err != nil {
+			m.updateError = errorStatusMessage(msg.Err)
+			m.updateMessage = ""
+			m.state = stateUpdateError
+		} else {
+			m.updateError = ""
+			m.updateMessage = msg.Message
+			m.state = stateUpdateResult
+		}
+
+	case OwnerTokenListResultMsg:
+		m.ownerTokenLoading = false
+		m.ownerTokenList = msg.List
+		if msg.Err != nil {
+			m.ownerTokenErr = errorStatusMessage(msg.Err)
+		} else {
+			m.ownerTokenErr = ""
+			m.ownerTokenMessage = ""
+		}
+		if m.ownerTokenList != nil && m.ownerTokenCursor >= len(m.ownerTokenList.Linked) {
+			m.ownerTokenCursor = max(0, len(m.ownerTokenList.Linked)-1)
+		}
+
+	case OwnerTokenSecretResultMsg:
+		m.ownerTokenLoading = false
+		m.ownerTokenSecret = msg.Token
+		if msg.Err != nil {
+			m.ownerTokenErr = errorStatusMessage(msg.Err)
+		} else {
+			m.ownerTokenErr = ""
+			m.ownerTokenMessage = i18n.Translate(m.lang, "preferences.tokens_shown_once")
+		}
+
+	case OwnerTokenMutationResultMsg:
+		m.ownerTokenLoading = false
+		if msg.Err != nil {
+			m.ownerTokenErr = errorStatusMessage(msg.Err)
+		} else {
+			m.ownerTokenErr = ""
+			switch msg.Message {
+			case "primary_revoked":
+				m.ownerTokenMessage = i18n.Translate(m.lang, "preferences.tokens_revoke_primary_success")
+			case "linked_revoked":
+				m.ownerTokenMessage = i18n.Translate(m.lang, "preferences.tokens_status_revoked")
+			case "linked_updated":
+				m.ownerTokenMessage = i18n.Translate(m.lang, "preferences.tokens_save")
+			default:
+				m.ownerTokenMessage = msg.Message
+			}
+			m.ownerTokenSecret = ""
+			if m.ownerTokenCommands.Load != nil {
+				return m, m.ownerTokenCommands.Load()
+			}
 		}
 	}
 
@@ -419,12 +533,21 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.menuCursor = 1
 			m.selectMenuAction()
 			return m, nil
+		case "3":
+			m.menuCursor = 2
+			return m, m.selectMenuAction()
+		case "4":
+			m.menuCursor = 3
+			return m, m.selectMenuAction()
 		case "enter", "right", "l":
-			m.selectMenuAction()
-			return m, nil
+			return m, m.selectMenuAction()
 		case "esc":
 			return m, tea.Quit
 		}
+	}
+
+	if m.state == stateOwnerTokens {
+		return m, m.handleOwnerTokenKey(key, msg.Text)
 	}
 
 	if m.state == statePortInput {
@@ -537,6 +660,40 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
+	if m.state == stateUpdateConfirm {
+		switch key {
+		case "y", "Y":
+			if m.updateInstall == nil {
+				m.updateError = i18n.Translate(m.lang, "client.err_no_server")
+				m.state = stateUpdateError
+				return m, nil
+			}
+			m.state = stateUpdateInstalling
+			return m, m.updateInstall()
+		case "n", "N", "esc", "h":
+			m.state = stateUpdateResult
+			return m, nil
+		}
+		return m, nil
+	}
+	if m.state == stateUpdateResult {
+		if key == "i" {
+			m.state = stateUpdateConfirm
+			return m, nil
+		}
+		if key == "esc" || key == "h" || key == "enter" {
+			m.state = stateMenu
+			m.updateError = ""
+			return m, nil
+		}
+	}
+	if m.state == stateUpdateError {
+		if key == "esc" || key == "h" || key == "enter" {
+			m.state = stateMenu
+			m.updateError = ""
+			return m, nil
+		}
+	}
 
 	switch key {
 	case "q", "Q", "ctrl+c":
@@ -609,9 +766,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) selectMenuAction() {
+func (m *Model) selectMenuAction() tea.Cmd {
 	if m.menuCursor < 0 || m.menuCursor >= len(menuActions) {
-		return
+		return nil
 	}
 	switch menuActions[m.menuCursor] {
 	case menuLookup:
@@ -628,7 +785,21 @@ func (m *Model) selectMenuAction() {
 		m.portError = ""
 		m.portResult = nil
 		m.state = statePortInput
+	case menuOwnerTokens:
+		m.state = stateOwnerTokens
+		return m.loadOwnerTokens()
+	case menuUpdateCheck:
+		m.updateMessage = ""
+		m.updateError = ""
+		if m.updateCheck == nil {
+			m.state = stateUpdateError
+			m.updateError = i18n.Translate(m.lang, "client.err_no_server")
+			return nil
+		}
+		m.state = stateUpdateChecking
+		return m.updateCheck()
 	}
+	return nil
 }
 
 // renderHelpHint returns the size-aware footer hint from AI.md PART 32.
@@ -735,6 +906,8 @@ func (m Model) renderMenu() string {
 	labels := []string{
 		i18n.Translate(m.lang, "client.example_own_ip"),
 		i18n.Translate(m.lang, "client.example_port_check"),
+		i18n.Translate(m.lang, "preferences.tokens_title"),
+		i18n.Translate(m.lang, "client.example_update_check"),
 	}
 	for index, label := range labels {
 		labelWidth := m.contentWidth() - 2
@@ -843,6 +1016,26 @@ func (m Model) View() tea.View {
 
 	case statePortError:
 		content = m.frame("\n  " + renderError(truncateDisplay(m.portError, m.contentWidth())) + "\n")
+
+	case stateOwnerTokens:
+		content = m.frame(m.renderOwnerTokens())
+
+	case stateUpdateChecking:
+		content = m.frame("\n  " + m.spinner.View() + " " + i18n.Translate(m.lang, "client.example_update_check") + "\n")
+
+	case stateUpdateResult:
+		content = "\n  " + truncateDisplay(m.updateMessage, m.contentWidth()) + "\n"
+		content += "\n  [i] " + truncateDisplay(i18n.Translate(m.lang, "client.example_update_install"), m.contentWidth()) + "\n"
+		content = m.frame(content + "\n  " + m.renderHelpHint() + "\n")
+
+	case stateUpdateConfirm:
+		content = m.frame("\n  " + truncateDisplay(m.updateMessage, m.contentWidth()) + "\n\n  " + i18n.Translate(m.lang, "client.update_prompt") + "\n")
+
+	case stateUpdateInstalling:
+		content = m.frame("\n  " + m.spinner.View() + " " + i18n.Translate(m.lang, "client.example_update_install") + "\n")
+
+	case stateUpdateError:
+		content = m.frame("\n  " + renderError(truncateDisplay(m.updateError, m.contentWidth())) + "\n\n  " + m.renderHelpHint() + "\n")
 
 	case stateResult:
 		if m.data == nil {

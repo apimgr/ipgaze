@@ -859,13 +859,13 @@ func TestReportsHandlerLogsOnlySanitizedMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := string(content)
-	for _, want := range []string{"security.browser_report", "route=default", "media_type=application/reports+json", "report_count=1", "security.csp_violation", "blocked_uri=https://example.test", "violated_directive=script-src-elem", "blocked_uri=https://modern.example", "violated_directive=style-src", "sha256:"} {
+	for _, want := range []string{"security.browser_report", "route=default", "media_type=application/reports+json", "report_count=1", "security.csp_violation", "blocked_uri=https://example.test", "violated_directive=script-src-elem", "blocked_uri=https://modern.example", "violated_directive=style-src", "198.51.100.24"} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("security log missing %q: %s", want, logs)
 		}
 	}
-	if strings.Contains(logs, "198.51.100.24") {
-		t.Errorf("privacy default persisted raw browser-report IP: %s", logs)
+	if strings.Contains(logs, "sha256:") {
+		t.Errorf("security log anonymized the browser-report client address: %s", logs)
 	}
 	for _, forbidden := range []string{"private report body", "report-secret", "modern-secret", "/private/path", "#fragment"} {
 		if strings.Contains(logs, forbidden) {
@@ -884,9 +884,8 @@ func TestReportsHandlerLogsOnlySanitizedMetadata(t *testing.T) {
 	}
 	audit := string(auditData)
 	for _, want := range []string{
-		`"event":"security.browser_report"`,
-		`"event":"security.csp_violation"`,
-		`"ip":"198.51.100.24"`,
+		`"event_code":"security.browser_report"`,
+		`"event_code":"security.csp_violation"`,
 		`"user_agent":"report-test-agent"`,
 		`"blocked_uri":"https://example.test"`,
 		`"violated_directive":"script-src-elem"`,
@@ -898,15 +897,18 @@ func TestReportsHandlerLogsOnlySanitizedMetadata(t *testing.T) {
 			t.Errorf("audit log missing %q: %s", want, audit)
 		}
 	}
+	if strings.Contains(audit, `"src_endpoint"`) || strings.Contains(audit, `"ip":"198.51.100.24"`) {
+		t.Errorf("browser-report audit events persisted a client address outside PCI DSS: %s", audit)
+	}
 	for _, forbidden := range []string{"private report body", "report-secret", "modern-secret", "/private/path", "#fragment"} {
 		if strings.Contains(audit, forbidden) {
 			t.Errorf("audit log contains report payload %q: %s", forbidden, audit)
 		}
 	}
-	if count := strings.Count(audit, `"event":"security.browser_report"`); count != 1 {
+	if count := strings.Count(audit, `"event_code":"security.browser_report"`); count != 1 {
 		t.Errorf("browser-report audit events = %d, want 1 valid event", count)
 	}
-	if count := strings.Count(audit, `"event":"security.csp_violation"`); count != 2 {
+	if count := strings.Count(audit, `"event_code":"security.csp_violation"`); count != 2 {
 		t.Errorf("CSP-violation audit events = %d, want 2 valid events", count)
 	}
 }
@@ -1067,7 +1069,7 @@ func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
 		"<meta name=\"description\" content=\"A branded public IP lookup service.\">",
 		"<p class=\"page-lead\">Check your public IP address and explore the network details available for it.</p>",
 		"<h1 class=\"page-title\">Your public IP</h1>",
-		`<img class="site-brand-logo" src="/branding/logo?size=200" srcset="/branding/logo?size=50 50w, /branding/logo?size=200 200w" sizes="(max-width: 767px) 50px, 200px" width="200" height="48" alt="Example IP Service">`,
+		`<img src="/branding/logo?size=200" srcset="/branding/logo?size=50 50w, /branding/logo?size=200 200w" sizes="(max-width: 767px) 50px, 200px" width="200" height="48" alt="Example IP Service">`,
 		`<pre class="code-content" tabindex="0"><code id="command">curl -q -LSsf -4 &#39;http://example.com`,
 		`<a href="/server/terms">Terms of Service</a>`,
 		`<a href="/server/docs/swagger">API Documentation</a>`,

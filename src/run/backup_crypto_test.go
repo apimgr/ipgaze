@@ -33,12 +33,15 @@ func stagedBackupPath(t *testing.T, root, logicalPath string) string {
 	return path
 }
 
-func TestRestoreBackupTypeTreatsMissingManifestTypeAsFull(t *testing.T) {
-	if got := restoreBackupType(map[string]interface{}{"version": 1}); got != "full" {
-		t.Fatalf("restoreBackupType() = %q, want legacy full backup", got)
+func TestRestoreBackupTypeRequiresCurrentManifestType(t *testing.T) {
+	if got := restoreBackupType(map[string]interface{}{"type": "full"}); got != "full" {
+		t.Fatalf("restoreBackupType() = %q, want full", got)
 	}
 	if got := restoreBackupType(map[string]interface{}{"type": "incremental"}); got != "incremental" {
 		t.Fatalf("restoreBackupType() = %q, want incremental", got)
+	}
+	if got := restoreBackupType(map[string]interface{}{"version": 1}); got != "" {
+		t.Fatalf("restoreBackupType() = %q, want empty for a manifest without its required type", got)
 	}
 }
 
@@ -751,29 +754,30 @@ func TestBuildBackupArchive_IncludesOnlyReferencedConnectionTLSFilesByDefault(t 
 		t.Fatal(err)
 	}
 	server := `db:
-  ssl_ca: db-ca.pem
-  ssl_cert: db-client.pem
-  ssl_key: db-client-key.pem
+  tls:
+    ca: db-ca.pem
+    cert: db-client.pem
+    key: db-client-key.pem
 `
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(server), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cache := `cache:
-  tls_ca: cache-ca.pem
-  tls_cert: cache-client.pem
-  tls_key: cache-client-key.pem
+	cache := `db:
+  cache:
+    tls:
+      ca: cache-ca.pem
+      cert: cache-client.pem
+      key: cache-client-key.pem
 `
 	if err := os.WriteFile(filepath.Join(configDir, "server.d", "cache.yml"), []byte(cache), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := `server:
-  logs:
-    remote:
-      syslog:
-        tls:
-          ca_file: syslog-ca.pem
-          client_cert_file: syslog-client.pem
-          client_key_file: syslog-client-key.pem
+	logs := `logging:
+  syslog:
+    tls:
+      ca: syslog-ca.pem
+      cert: syslog-client.pem
+      key: syslog-client-key.pem
 `
 	if err := os.WriteFile(filepath.Join(configDir, "server.d", "logs.yml"), []byte(logs), 0o600); err != nil {
 		t.Fatal(err)
@@ -881,7 +885,7 @@ func TestRemoteBackupExcludesLocalMirrorAndRecordsSourceDriver(t *testing.T) {
 	if contents := backupArchiveContents(layout); containsBackupContent(contents, "server.db") {
 		t.Fatalf("remote backup contents include server.db: %#v", contents)
 	}
-	archive, err := buildBackupArchiveFromFiles(map[string]interface{}{}, layout, []backupFileRecord{
+	archive, err := buildBackupArchiveFromFiles(map[string]interface{}{"source_driver": "mariadb"}, layout, []backupFileRecord{
 		backupRecord("app_secrets.json", []byte("[]")),
 	})
 	if err != nil {
@@ -1092,7 +1096,7 @@ func TestCollectBackupFilesRedactsHostSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretsPath := filepath.Join(configDir, "secrets.yml")
-	original := []byte("server:\n  token: operator-token-value\n  database:\n    token: database-token-value\nbackup:\n  encryption:\n    password: 'enc:v1:backup-password-value'\n")
+	original := []byte("server:\n  operator_token: operator-token-value\n  database:\n    token: database-token-value\nbackup:\n  encryption:\n    password: 'enc:v1:backup-password-value'\n")
 	if err := os.WriteFile(secretsPath, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1108,8 +1112,8 @@ func TestCollectBackupFilesRedactsHostSecrets(t *testing.T) {
 		t.Fatalf("parse archived secrets.yml: %v", err)
 	}
 	server := copied["server"].(map[string]any)
-	if got := server["token"]; got != "" {
-		t.Errorf("archived server.token = %#v, want blank", got)
+	if got := server["operator_token"]; got != "" {
+		t.Errorf("archived server.operator_token = %#v, want blank", got)
 	}
 	backup := copied["backup"].(map[string]any)
 	encryption := backup["encryption"].(map[string]any)
@@ -1284,6 +1288,18 @@ func TestBackupManifestUsesUnixMtime(t *testing.T) {
 	}
 }
 
+func TestParseBackupFileManifestRejectsTimestampMigration(t *testing.T) {
+	_, err := parseBackupFileManifest([]interface{}{map[string]interface{}{
+		"path":   "server.yml",
+		"size":   float64(1),
+		"mtime":  "2026-12-31T12:00:00Z",
+		"sha256": strings.Repeat("0", 64),
+	}})
+	if err == nil || !strings.Contains(err.Error(), "invalid mtime") {
+		t.Fatalf("parseBackupFileManifest() error = %v, want invalid numeric mtime", err)
+	}
+}
+
 func TestBackupLimitsCountDirectoryEntries(t *testing.T) {
 	var buffer bytes.Buffer
 	gzipWriter := gzip.NewWriter(&buffer)
@@ -1311,21 +1327,54 @@ func TestBackupLimitsCountDirectoryEntries(t *testing.T) {
 	}
 }
 
-func TestRedactBackupSecretsAllowsDataOnlySecrets(t *testing.T) {
-	original := []byte("data:\n  cve:\n    api_key: data-only-api-key\n")
+func TestExtractBackupArchivesEnforcesCombinedLimitsBeforeWriting(t *testing.T) {
+	makeArchive := func(name string) []byte {
+		var buffer bytes.Buffer
+		gzipWriter := gzip.NewWriter(&buffer)
+		tarWriter := tar.NewWriter(gzipWriter)
+		if err := tarWriter.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeDir, Mode: 0o700}); err != nil {
+			t.Fatalf("write directory header: %v", err)
+		}
+		if err := tarWriter.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gzipWriter.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buffer.Bytes()
+	}
+
+	destDir := t.TempDir()
+	limits := defaultBackupRestoreLimits()
+	limits.MaxFiles = 1
+	err := extractBackupArchivesWithLimits([][]byte{makeArchive("base/"), makeArchive("incremental/")}, destDir, limits)
+	if err == nil {
+		t.Fatal("extractBackupArchivesWithLimits accepted a combined entry count over the limit")
+	}
+	entries, readErr := os.ReadDir(destDir)
+	if readErr != nil {
+		t.Fatalf("read destination after rejected restore: %v", readErr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("rejected combined restore wrote %d destination entries", len(entries))
+	}
+}
+
+func TestRedactBackupSecretsPreservesNVDFeedURL(t *testing.T) {
+	original := []byte("data:\n  nvd:\n    url: https://nvd.nist.gov/feeds/json/cve/2.0\n")
 	redacted, err := redactBackupSecrets(original)
 	if err != nil {
 		t.Fatalf("redactBackupSecrets: %v", err)
 	}
 	if !bytes.Equal(redacted, original) {
-		t.Fatalf("data-only secrets changed: got %q, want %q", redacted, original)
+		t.Fatalf("NVD feed URL changed: got %q, want %q", redacted, original)
 	}
 }
 
 func TestRestoreBackupOperatorTokenPreservesOtherSecrets(t *testing.T) {
 	configDir := t.TempDir()
 	path := stagedBackupPath(t, configDir, "secrets.yml")
-	original := []byte("server:\n  token: \"\"\n  backup:\n    encryption_password: \"\"\n  database:\n    token: db-token\n")
+	original := []byte("server:\n  operator_token: \"\"\n  database:\n    token: db-token\nbackup:\n  encryption:\n    password: \"\"\n")
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1341,11 +1390,12 @@ func TestRestoreBackupOperatorTokenPreservesOtherSecrets(t *testing.T) {
 		t.Fatalf("parse restored secrets.yml: %v", err)
 	}
 	server := restored["server"].(map[string]any)
-	if got := server["token"]; got != "target-operator-token" {
-		t.Errorf("restored server.token = %#v, want target token", got)
+	if got := server["operator_token"]; got != "target-operator-token" {
+		t.Errorf("restored server.operator_token = %#v, want target token", got)
 	}
-	backup := server["backup"].(map[string]any)
-	if got := backup["encryption_password"]; got != "" {
+	backup := restored["backup"].(map[string]any)
+	encryption := backup["encryption"].(map[string]any)
+	if got := encryption["password"]; got != "" {
 		t.Errorf("restored backup password = %#v, want blank", got)
 	}
 	database := server["database"].(map[string]any)
@@ -1385,6 +1435,13 @@ func TestBackupKeyMaterialMismatches(t *testing.T) {
 				t.Fatalf("backupKeyMaterialMismatches() = %v, want %v", got, test.wantMismatches)
 			}
 		})
+	}
+}
+
+func TestRemoteBackupRequiresKnownSourceDriver(t *testing.T) {
+	layout := backupArchiveLayout{cacheDBPath: filepath.Join(t.TempDir(), "cache.db")}
+	if _, err := buildBackupArchiveFromFiles(map[string]interface{}{}, layout, nil); err == nil {
+		t.Fatal("remote backup without a source driver was accepted")
 	}
 }
 
@@ -1473,8 +1530,8 @@ func TestPreserveRemoteBackupKeyMaterial(t *testing.T) {
 		}
 	}
 	files := map[string]string{
-		filepath.Join(liveConfig, "secrets.yml"):                         "server:\n  token: live-token\n",
-		stagedBackupPath(t, extractedConfig, "secrets.yml"):              "server:\n  token: archived-token\n",
+		filepath.Join(liveConfig, "secrets.yml"):                         "server:\n  operator_token: live-token\n",
+		stagedBackupPath(t, extractedConfig, "secrets.yml"):              "server:\n  operator_token: archived-token\n",
 		filepath.Join(liveConfig, "security", "pgp.pub.asc"):             "live-public-key",
 		stagedBackupPath(t, extractedConfig, "security/pgp.pub.asc"):     "archived-public-key",
 		filepath.Join(liveConfig, "security", "archive", "live.key"):     "live-retired-key",
@@ -1489,7 +1546,7 @@ func TestPreserveRemoteBackupKeyMaterial(t *testing.T) {
 		t.Fatalf("preserveRemoteBackupKeyMaterial: %v", err)
 	}
 	for path, want := range map[string]string{
-		stagedBackupPath(t, extractedConfig, "secrets.yml"):               "server:\n  token: live-token\n",
+		stagedBackupPath(t, extractedConfig, "secrets.yml"):               "server:\n  operator_token: live-token\n",
 		stagedBackupPath(t, extractedConfig, "security/pgp.pub.asc"):      "live-public-key",
 		stagedBackupPath(t, extractedConfig, "security/archive/live.key"): "live-retired-key",
 	} {
@@ -1511,12 +1568,22 @@ func TestBackupHeaderRejectsKDFBoundsBeforeDerivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binary.BigEndian.PutUint32(encoded[21:25], backupMaxArgonMemory+1)
-	if _, err := decryptBackupArchive(encoded, "password"); err == nil {
-		t.Fatal("out-of-range Argon2 memory accepted")
-	}
-	binary.BigEndian.PutUint32(encoded[21:25], 8)
-	if _, err := decryptBackupArchive(encoded, "password"); err == nil {
-		t.Fatal("below-minimum Argon2 memory accepted")
+	for _, test := range []struct {
+		name   string
+		offset int
+		value  uint32
+	}{
+		{name: "memory above maximum", offset: 21, value: backupMaxArgonMemory + 1},
+		{name: "memory below minimum", offset: 21, value: backupMinArgonMemory - 1},
+		{name: "iterations above maximum", offset: 25, value: backupMaxArgonTime + 1},
+		{name: "threads above maximum", offset: 29, value: backupMaxArgonThreads + 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mutated := append([]byte(nil), encoded...)
+			binary.BigEndian.PutUint32(mutated[test.offset:test.offset+4], test.value)
+			if _, err := decryptBackupArchive(mutated, "password"); err == nil {
+				t.Fatalf("out-of-range Argon2 parameter accepted: %d", test.value)
+			}
+		})
 	}
 }

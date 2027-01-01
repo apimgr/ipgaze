@@ -77,6 +77,23 @@ func TestMapDriverDatabaseSQLDDL(t *testing.T) {
 	}
 }
 
+func TestMapDriverDatabaseSQLMySQLApiTokensCreateIncludesGeneratedIndexColumns(t *testing.T) {
+	query := "CREATE TABLE IF NOT EXISTS api_tokens (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT, revoked_at INTEGER)"
+	mapped := mapDriverDatabaseSQL(query, "mysql")
+	for _, column := range []string{
+		"active_primary_owner_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN kind = 'primary' AND revoked_at IS NULL THEN owner_id ELSE NULL END) STORED",
+		"active_linked_owner_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN owner_id ELSE NULL END) STORED",
+		"active_linked_name VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN name ELSE NULL END) STORED",
+	} {
+		if !strings.Contains(mapped, column) {
+			t.Errorf("mapped MySQL api_tokens schema is missing generated column %q: %s", column, mapped)
+		}
+	}
+	if strings.Contains(mapDriverDatabaseSQL(query, "sqlite"), "active_primary_owner_id") {
+		t.Fatal("SQLite api_tokens schema unexpectedly contains MySQL index support columns")
+	}
+}
+
 func TestMapDriverDatabaseSQLMySQLUsesDateTimeNotTimestamp(t *testing.T) {
 	query := "CREATE TABLE IF NOT EXISTS server_state (key TEXT PRIMARY KEY, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
 	mapped := mapDriverDatabaseSQL(query, "mysql")
@@ -155,20 +172,6 @@ func TestMapDatabaseSQL(t *testing.T) {
 	}
 	if got := mapDatabaseSQL(query, false); got != query {
 		t.Fatalf("mapDatabaseSQL(SQLite) changed query: %q", got)
-	}
-}
-
-func TestMapDatabaseSQLPreservesLegacyAdoptionSourceNames(t *testing.T) {
-	for _, test := range []struct {
-		query string
-		want  string
-	}{
-		{query: "ALTER TABLE api_tokens RENAME TO srv_api_tokens", want: "ALTER TABLE api_tokens RENAME TO srv_api_tokens"},
-		{query: "DROP INDEX idx_api_tokens_hash", want: "DROP INDEX idx_api_tokens_hash"},
-	} {
-		if got := mapDatabaseSQL(test.query, true); got != test.want {
-			t.Errorf("mapDatabaseSQL(%q) = %q, want %q", test.query, got, test.want)
-		}
 	}
 }
 

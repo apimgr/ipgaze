@@ -196,6 +196,7 @@ jobs:
             echo "$bad"
             exit 1
           fi
+          bash tests/provider_workflow_inventory.sh
 
   image-scan:
     name: Image Scan

@@ -248,10 +248,24 @@ func TestGetTLSConfig_ExplicitCertificateRejectsWrongFQDN(t *testing.T) {
 	}
 }
 
-func TestGetTLSConfig_ExplicitCertificateRequiresPair(t *testing.T) {
-	m := NewSSLManager(SSLManagerConfig{Enabled: true, CertFile: "/tmp/cert.pem"})
-	if _, err := m.GetTLSConfig([]string{"example.com"}); err == nil {
-		t.Fatal("GetTLSConfig with only a certificate path should fail")
+func TestGetTLSConfig_ExplicitCertificateCanContainItsKey(t *testing.T) {
+	dir := tempDir(t)
+	certPath, keyPath := generateSelfSignedCert(t, dir, "example.com")
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	combinedPath := filepath.Join(dir, "combined.pem")
+	if err := os.WriteFile(combinedPath, append(certPEM, keyPEM...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewSSLManager(SSLManagerConfig{Enabled: true, CertFile: combinedPath})
+	if _, err := m.GetTLSConfig([]string{"example.com"}); err != nil {
+		t.Fatalf("GetTLSConfig with embedded key: %v", err)
 	}
 }
 
@@ -307,8 +321,9 @@ func TestTLSListenerNegotiatesHybridAndClassicalGroups(t *testing.T) {
 			}()
 
 			clientConfig := &tls.Config{
-				ServerName:         "localhost",
-				InsecureSkipVerify: true, //nolint:gosec
+				ServerName: "localhost",
+				//nolint:gosec
+				InsecureSkipVerify: true,
 				MinVersion:         tls.VersionTLS13,
 				CurvePreferences:   test.groups,
 			}
@@ -780,18 +795,15 @@ func TestParseChallenge(t *testing.T) {
 		want  string
 	}{
 		{"http-01", "http-01"},
-		{"http01", "http-01"},
-		{"http", "http-01"},
 		{"HTTP", "http-01"},
 		{"tls-alpn-01", "tls-alpn-01"},
-		{"tlsalpn01", "tls-alpn-01"},
-		{"tls-alpn", "tls-alpn-01"},
-		{"tls", "tls-alpn-01"},
-		{"TLS", "tls-alpn-01"},
+		{"TLS-ALPN-01", "tls-alpn-01"},
 		{"dns-01", "dns-01"},
-		{"dns01", "dns-01"},
-		{"dns", "dns-01"},
-		{"DNS", "dns-01"},
+		{"DNS-01", "dns-01"},
+		{"dns01", "http-01"},
+		{"dns", "http-01"},
+		{"http", "http-01"},
+		{"tls", "http-01"},
 		{"unknown", "http-01"},
 		{"", "http-01"},
 		{"  http-01  ", "http-01"},
@@ -1389,7 +1401,7 @@ func TestDecryptDNSCredentials_RoundTrip(t *testing.T) {
 	m := NewSSLManager(SSLManagerConfig{
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
-			DNSProvider:             "cloudflare",
+			DNSProvider:    "cloudflare",
 			DNSCredentials: ciphertextB64,
 		},
 	})
@@ -1463,7 +1475,7 @@ func TestDecryptDNSCredentials_NoCredentialsConfigured(t *testing.T) {
 		LetsEncrypt:   LetsEncryptConfig{DNSProvider: "cloudflare"},
 	})
 	if _, err := m.decryptDNSCredentials(); err == nil {
-		t.Fatal("expected error when dns_credentials is not configured")
+		t.Fatal("expected error when DNS credentials are not configured")
 	}
 }
 
@@ -1471,7 +1483,7 @@ func TestDecryptDNSCredentials_NoEncryptionKey(t *testing.T) {
 	_, ciphertextB64 := encryptDNSCredentialsForTest(t, map[string]string{"FOO": "bar"})
 	m := NewSSLManager(SSLManagerConfig{
 		LetsEncrypt: LetsEncryptConfig{
-			DNSProvider:             "cloudflare",
+			DNSProvider:    "cloudflare",
 			DNSCredentials: ciphertextB64,
 		},
 	})
@@ -1489,7 +1501,7 @@ func TestDecryptDNSCredentials_WrongKeyFails(t *testing.T) {
 	m := NewSSLManager(SSLManagerConfig{
 		EncryptionKey: base64.StdEncoding.EncodeToString(wrongKey),
 		LetsEncrypt: LetsEncryptConfig{
-			DNSProvider:             "cloudflare",
+			DNSProvider:    "cloudflare",
 			DNSCredentials: ciphertextB64,
 		},
 	})
@@ -1506,7 +1518,7 @@ func TestValidateDNSCredentials_Success(t *testing.T) {
 	m := NewSSLManager(SSLManagerConfig{
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
-			DNSProvider:             "cloudflare",
+			DNSProvider:    "cloudflare",
 			DNSCredentials: ciphertextB64,
 		},
 	})
@@ -1542,7 +1554,7 @@ func TestValidateDNSCredentials_MalformedCredentialsFails(t *testing.T) {
 	m := NewSSLManager(SSLManagerConfig{
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
-			DNSProvider:             "cloudflare",
+			DNSProvider:    "cloudflare",
 			DNSCredentials: ciphertextB64,
 		},
 	})
@@ -1571,7 +1583,7 @@ func TestValidateDNSCredentials_NoDNSProviderFails(t *testing.T) {
 		EncryptionKey: base64.StdEncoding.EncodeToString(make([]byte, 32)),
 	})
 	if err := m.ValidateDNSCredentials(); err == nil {
-		t.Fatal("expected error when no dns_provider is configured")
+		t.Fatal("expected error when no DNS provider is configured")
 	}
 }
 
@@ -1647,15 +1659,15 @@ func TestRFC2136ProviderNeverReceivesTSIGFilePath(t *testing.T) {
 		"DNSUPDATE_NAMESERVER":  "127.0.0.1:53",
 		"DNSUPDATE_TSIG_KEY":    "acme",
 		"DNSUPDATE_TSIG_SECRET": "secret",
-		"DNSUPDATE_TSIG_FILE":   "/etc/certbot/dns.conf",
 	})
 	manager := NewSSLManager(SSLManagerConfig{
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
-			DNSProvider:             "rfc2136",
+			DNSProvider:    "rfc2136",
 			DNSCredentials: encrypted,
 		},
 	})
+	manager.config.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_FILE"] = "/etc/certbot/dns.conf"
 	originalConstructor := dnsProviderConstructor
 	t.Cleanup(func() { dnsProviderConstructor = originalConstructor })
 	dnsProviderConstructor = func(name string) (challenge.Provider, error) {
@@ -1692,7 +1704,7 @@ func TestRFC2136ProviderNamesAreRegistered(t *testing.T) {
 			manager := NewSSLManager(SSLManagerConfig{
 				EncryptionKey: keyB64,
 				LetsEncrypt: LetsEncryptConfig{
-					DNSProvider:             providerName,
+					DNSProvider:    providerName,
 					DNSCredentials: encrypted,
 				},
 			})
@@ -1841,7 +1853,7 @@ func newRFC2136TestProvider(t *testing.T, address, key, secret string) rfc2136Te
 	manager := NewSSLManager(SSLManagerConfig{
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
-			DNSProvider:             "rfc2136",
+			DNSProvider:    "rfc2136",
 			DNSCredentials: encrypted,
 		},
 	})
@@ -1885,29 +1897,6 @@ func TestWriteFileAtomic_CreatesFileWithContentAndPerms(t *testing.T) {
 	}
 	if len(entries) != 1 {
 		t.Errorf("expected exactly 1 file in dir, got %d", len(entries))
-	}
-}
-
-func TestLoadRegistrationMigratesLegacyLegoAccount(t *testing.T) {
-	dir := t.TempDir()
-	manager := NewSSLManager(SSLManagerConfig{CertPath: dir})
-	accountDir := manager.acmeDir()
-	if err := os.MkdirAll(accountDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	legacy := `{"body":{"status":"valid","contact":["mailto:admin@example.test"]},"uri":"https://acme.example.test/acct/123"}`
-	if err := os.WriteFile(filepath.Join(accountDir, "registration.json"), []byte(legacy), 0600); err != nil {
-		t.Fatal(err)
-	}
-	registration := manager.loadRegistration()
-	if registration == nil {
-		t.Fatal("loadRegistration() returned nil for a valid legacy account")
-	}
-	if registration.Location != "https://acme.example.test/acct/123" {
-		t.Errorf("Location = %q, want legacy account URI", registration.Location)
-	}
-	if registration.Status != "valid" || len(registration.Contact) != 1 || registration.Contact[0] != "mailto:admin@example.test" {
-		t.Errorf("Account = %+v, want legacy account fields", registration.Account)
 	}
 }
 

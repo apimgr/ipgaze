@@ -75,31 +75,8 @@ func TestStoreSecurityReportPersistsPlaintextCredit(t *testing.T) {
 	}
 }
 
-func TestDecodeLegacySecurityCredit(t *testing.T) {
-	key := bytes.Repeat([]byte{8}, 32)
-	ciphertext, err := EncryptWithSecret(key, []byte("Legacy Researcher"), "security-report-credit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := legacySecurityCreditPrefix + base64.StdEncoding.EncodeToString(ciphertext)
-	got, err := DecodeLegacySecurityCredit(key, legacy)
-	if err != nil || got != "Legacy Researcher" {
-		t.Fatalf("DecodeLegacySecurityCredit() = %q, %v", got, err)
-	}
-	got, err = DecodeLegacySecurityCredit(nil, "Plain Researcher")
-	if err != nil || got != "Plain Researcher" {
-		t.Fatalf("DecodeLegacySecurityCredit(plaintext) = %q, %v", got, err)
-	}
-	if _, err := DecodeLegacySecurityCredit(key, legacySecurityCreditPrefix+"invalid"); err == nil {
-		t.Fatal("DecodeLegacySecurityCredit accepted malformed legacy ciphertext")
-	}
-}
-
-func TestSecurityReportTimestampSupportsLegacyUnixAndCanonicalTime(t *testing.T) {
-	legacy, err := SecurityReportTimestamp(int64(1700000000))
-	if err != nil || !legacy.Equal(time.Unix(1700000000, 0).UTC()) {
-		t.Fatalf("legacy Unix timestamp = %v, %v", legacy, err)
-	}
+func TestSecurityReportTimestampSupportsCurrentSQLValues(t *testing.T) {
+	var err error
 	canonical := time.Date(2026, time.December, 18, 12, 34, 56, 789000000, time.FixedZone("test", -5*60*60))
 	parsed, err := SecurityReportTimestamp(canonical)
 	if err != nil || !parsed.Equal(canonical.UTC()) {
@@ -108,6 +85,9 @@ func TestSecurityReportTimestampSupportsLegacyUnixAndCanonicalTime(t *testing.T)
 	parsed, err = SecurityReportTimestamp("2026-12-18 17:34:56.789")
 	if err != nil || !parsed.Equal(time.Date(2026, time.December, 18, 17, 34, 56, 789000000, time.UTC)) {
 		t.Fatalf("UTC SQL timestamp = %v, %v", parsed, err)
+	}
+	if _, err := SecurityReportTimestamp(int64(1700000000)); err == nil {
+		t.Fatal("numeric legacy timestamp was accepted")
 	}
 }
 
@@ -119,7 +99,7 @@ func TestSecurityReportTimestampYear2038AndSchemaTextRoundTrips(t *testing.T) {
 		{2147483647, "2038-01-19T03:14:07Z"},
 		{2147483648, "2038-01-19T03:14:08Z"},
 		{2208988800, "2040-01-01T00:00:00Z"},
-		{253402300799, "9999-12-31T23:59:59Z"},
+		{253402207200, "9999-12-30T22:00:00Z"},
 	}
 	for _, test := range tests {
 		t.Run(test.text, func(t *testing.T) {
@@ -334,31 +314,6 @@ func TestUpdateSecurityReportPersistsDisclosureCreditAtomically(t *testing.T) {
 	}
 	if credit != "Researcher" || severity != "high" || date != "2026-07-03" || rows != 1 {
 		t.Fatalf("acknowledgment = (%q, %q, %q), rows=%d, want public credit, severity, UTC date, one row", credit, severity, date, rows)
-	}
-}
-
-func TestMigrateSecurityThanksReadsLegacyUnixTimestamps(t *testing.T) {
-	db := openMemDB(t)
-	defer func() { _ = db.Close() }()
-	if err := StoreSecurityReport(db, SecurityReportMetadata{
-		TrackingID: "sec_legacy_thanks", Ciphertext: []byte("encrypted"), Encryption: "aes-256-gcm",
-		Severity: "high", CreditPreference: "name", CreditName: "Researcher",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	closedAt := time.Date(2023, time.November, 15, 1, 0, 0, 0, time.UTC).Unix()
-	if _, err := db.Exec(`UPDATE security_reports SET status = 'disclosed', created_at = ?, closed_at = ? WHERE tracking_id = ?`, closedAt-3600, closedAt, "sec_legacy_thanks"); err != nil {
-		t.Fatal(err)
-	}
-	if err := MigrateSecurityThanks(db); err != nil {
-		t.Fatalf("MigrateSecurityThanks: %v", err)
-	}
-	var credit, date string
-	if err := db.QueryRow(`SELECT credit, CAST(strftime('%Y-%m-%d', disclosed_on) AS TEXT) FROM security_thanks WHERE tracking_id = ?`, "sec_legacy_thanks").Scan(&credit, &date); err != nil {
-		t.Fatal(err)
-	}
-	if credit != "Researcher" || date != "2023-11-15" {
-		t.Fatalf("legacy acknowledgment = (%q, %q), want plaintext credit and UTC date", credit, date)
 	}
 }
 

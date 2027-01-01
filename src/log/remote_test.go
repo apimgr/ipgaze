@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -204,13 +205,20 @@ func TestLokiSinkUsesSpecFixedQueueSettings(t *testing.T) {
 	}
 }
 
-func TestLokiSinkRequiresHTTPSOutsideInjectedTestTransport(t *testing.T) {
+func TestLokiSinkAllowsHTTPOnlyForPrivateNetworks(t *testing.T) {
 	_, err := newLokiSink(RemoteLokiConfig{
-		PushURL: "http://logs.example/loki/api/v1/push", AuthType: "none",
+		PushURL: "http://1.1.1.1/loki/api/v1/push", AuthType: "none",
 	}, newRemoteRedactor(nil))
 	if err == nil {
-		t.Fatal("production Loki sink accepted HTTP")
+		t.Fatal("production Loki sink accepted HTTP to a public host")
 	}
+	sink, err := newLokiSink(RemoteLokiConfig{
+		PushURL: "http://127.0.0.1:3100/loki/api/v1/push", AuthType: "none",
+	}, newRemoteRedactor(nil))
+	if err != nil {
+		t.Fatalf("production Loki sink rejected loopback HTTP: %v", err)
+	}
+	sink.close()
 }
 
 func TestLokiDestinationRejectsProhibitedRanges(t *testing.T) {
@@ -251,6 +259,76 @@ func TestRemoteSyslogAddressAndRFC5424(t *testing.T) {
 	}, 1, "ipgaze", "ipgaze")
 	if !strings.HasPrefix(line, "<11>1 2025-01-02T03:04:05.000000006Z ") || strings.ContainsAny(line, "\r\n") {
 		t.Fatalf("invalid RFC 5424 message: %q", line)
+	}
+}
+
+func TestRemoteSyslogUnixSockets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix syslog sockets are unavailable on Windows")
+	}
+	for _, transport := range []string{"udp", "tcp"} {
+		t.Run(transport, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "syslog.sock")
+			address, host, err := syslogAddress(path, transport)
+			if err != nil || address != path || host != "" {
+				t.Fatalf("syslogAddress(%q, %q) = %q %q %v", path, transport, address, host, err)
+			}
+			if _, _, err := syslogAddress(path, "tls"); err == nil {
+				t.Fatal("TLS transport accepted a Unix socket path")
+			}
+			if transport == "udp" {
+				listener, err := net.ListenPacket("unixgram", path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := listener.Close(); err != nil {
+						t.Errorf("close Unix datagram listener: %v", err)
+					}
+				}()
+				sink, err := newSyslogSink(RemoteConfig{Program: "ipgaze", Syslog: RemoteSyslogConfig{
+					Address: path, Transport: transport, AppName: "ipgaze", Facility: "user",
+				}}, newRemoteRedactor(nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer sink.close()
+				got := make(chan string, 1)
+				go func() {
+					buffer := make([]byte, 2048)
+					n, _, readErr := listener.ReadFrom(buffer)
+					if readErr != nil {
+						got <- "read error: " + readErr.Error()
+						return
+					}
+					got <- string(buffer[:n])
+				}()
+				sink.enqueue(remoteLogEvent{time: time.Now(), category: "server", level: "info", line: "unix datagram"})
+				assertSyslogMessage(t, awaitSyslogMessage(t, got), "unix datagram")
+				sink.close()
+				return
+			}
+			listener, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := listener.Close(); err != nil {
+					t.Errorf("close Unix stream listener: %v", err)
+				}
+			}()
+			got := receiveSyslogTCP(t, listener)
+			sink, err := newSyslogSink(RemoteConfig{Program: "ipgaze", Syslog: RemoteSyslogConfig{
+				Address: path, Transport: transport, AppName: "ipgaze", Facility: "user",
+			}}, newRemoteRedactor(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sink.close()
+			sink.enqueue(remoteLogEvent{time: time.Now(), category: "server", level: "info", line: "unix stream"})
+			assertSyslogMessage(t, awaitSyslogMessage(t, got), "unix stream")
+			sink.close()
+		})
 	}
 }
 

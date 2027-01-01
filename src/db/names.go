@@ -7,9 +7,6 @@ import (
 	"strings"
 )
 
-var legacyTableRenamePattern = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([a-z_][a-z0-9_]*)\s+RENAME\s+TO\s+(srv_[a-z_][a-z0-9_]*)\s*;?\s*$`)
-var legacyIndexDropPattern = regexp.MustCompile(`(?i)^\s*DROP\s+INDEX\s+([a-z_][a-z0-9_]*)\s*;?\s*$`)
-
 const preserveDatabaseObjectNamesMarker = "/*ipgaze:preserve-identifiers*/"
 
 var tableInfoPattern = regexp.MustCompile(`(?i)^\s*PRAGMA\s+table_info\s*\(\s*["` + "`" + `\[]?([a-z_][a-z0-9_]*)["` + "`" + `\]]?\s*\)\s*;?\s*$`)
@@ -35,13 +32,13 @@ var mssqlExcludedColumnPattern = regexp.MustCompile(`(?i)excluded\.["` + "`" + `
 var databaseObjectNames = func() map[string]struct{} {
 	names := []string{
 		"rate_limits", "audit_log", "server_state", "scheduler_tasks", "scheduler_history", "backups",
-		"owners", "api_tokens", "app_secrets", "app_secrets_legacy", "pgp_keypairs", "ip_blocks",
-		"security_reports", "security_reports_adoption", "security_reports_adopted", "security_pgp_key_metadata", "security_thanks", "captcha_challenges", "token_view_nonces",
+		"owners", "api_tokens", "app_secrets", "pgp_keypairs", "ip_blocks",
+		"security_reports", "security_pgp_key_metadata", "security_thanks", "captcha_challenges", "token_view_nonces",
 		"idx_rate_limits_window", "idx_audit_timestamp", "idx_audit_category", "idx_audit_actor_ip", "idx_audit_target",
 		"idx_scheduler_next_run", "idx_scheduler_enabled", "idx_scheduler_history_task", "idx_scheduler_history_started",
 		"idx_backups_created", "idx_api_tokens_primary", "idx_api_tokens_linked_name", "idx_api_tokens_hash",
-		"idx_api_tokens_prefix", "idx_api_tokens_public_id", "idx_api_tokens_owner", "idx_api_tokens_active", "idx_pgp_keypairs_revoked",
-		"idx_ip_blocks_expiry", "idx_security_reports_public", "idx_security_reports_status", "idx_captcha_challenges_expires",
+		"idx_api_tokens_prefix", "idx_api_tokens_owner", "idx_api_tokens_active", "idx_pgp_keypairs_revoked",
+		"idx_ip_blocks_expiry", "idx_security_reports_status", "idx_captcha_challenges_expires",
 	}
 	result := make(map[string]struct{}, len(names))
 	for _, name := range names {
@@ -639,10 +636,18 @@ func mapSQLiteDateFunctions(query, dialect string) string {
 
 func mapDialectDDL(query, dialect string) string {
 	upper := strings.ToUpper(strings.TrimSpace(query))
-	if !strings.HasPrefix(upper, "CREATE ") && !strings.HasPrefix(upper, "ALTER TABLE ") && !strings.HasPrefix(upper, "DROP INDEX ") {
+	if !strings.HasPrefix(upper, "CREATE ") && !strings.HasPrefix(upper, "ALTER TABLE ") {
 		return query
 	}
 	if dialect == "mysql" {
+		if match := createTablePattern.FindStringSubmatch(query); len(match) == 3 && strings.EqualFold(strings.TrimPrefix(match[1], "srv_"), "api_tokens") {
+			body := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(match[2]), ")"))
+			body += `,
+    active_primary_owner_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN kind = 'primary' AND revoked_at IS NULL THEN owner_id ELSE NULL END) STORED,
+    active_linked_owner_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN owner_id ELSE NULL END) STORED,
+    active_linked_name VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN name ELSE NULL END) STORED`
+			query = fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s %s)", match[1], body)
+		}
 		if match := createIndexPattern.FindStringSubmatch(query); len(match) == 6 {
 			index, table := strings.ToLower(match[2]), match[3]
 			switch index {
@@ -717,18 +722,6 @@ func mapDialectDDL(query, dialect string) string {
 	}
 	if match := alterAddColumnPattern.FindStringSubmatch(query); len(match) == 4 {
 		return fmt.Sprintf("IF COL_LENGTH(N'dbo.%s', N'%s') IS NULL ALTER TABLE dbo.%s ADD %s %s", match[1], match[2], match[1], match[2], match[3])
-	}
-	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(query)), "ALTER TABLE ") && strings.Contains(strings.ToUpper(query), " RENAME COLUMN ") {
-		fields := strings.Fields(strings.TrimSpace(query))
-		if len(fields) == 8 {
-			return fmt.Sprintf("EXEC sp_rename N'dbo.%s.%s', N'%s', N'COLUMN'", fields[2], fields[5], fields[7])
-		}
-	}
-	if match := legacyTableRenamePattern.FindStringSubmatch(query); len(match) == 3 {
-		return fmt.Sprintf("EXEC sp_rename N'dbo.%s', N'%s'", match[1], match[2])
-	}
-	if legacyIndexDropPattern.MatchString(query) {
-		return "SELECT 1"
 	}
 	return query
 }
@@ -867,20 +860,6 @@ func rewriteSQLPlaceholders(query, dialect string) string {
 func mapDatabaseSQL(query string, remote bool) string {
 	if !remote || query == "" {
 		return query
-	}
-	if matches := legacyTableRenamePattern.FindStringSubmatch(query); len(matches) == 3 {
-		legacy := strings.ToLower(matches[1])
-		if _, ok := databaseObjectNames[legacy]; ok && DatabaseObjectName("libsql", matches[1]) == matches[2] {
-			return query
-		}
-	}
-	if matches := legacyIndexDropPattern.FindStringSubmatch(query); len(matches) == 2 {
-		legacy := strings.ToLower(matches[1])
-		if strings.HasPrefix(legacy, "idx_") {
-			if _, ok := databaseObjectNames[legacy]; ok {
-				return query
-			}
-		}
 	}
 	var out strings.Builder
 	out.Grow(len(query) + 32)

@@ -61,6 +61,16 @@ func (r *Reloadable) Ping(ctx context.Context) error {
 	return r.backend.Ping(ctx)
 }
 
+func (r *Reloadable) Stats(ctx context.Context) (Stats, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	provider, ok := r.backend.(StatsProvider)
+	if !ok {
+		return Stats{}, ErrStatsUnavailable
+	}
+	return provider.Stats(ctx)
+}
+
 func (r *Reloadable) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

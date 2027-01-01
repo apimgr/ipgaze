@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // sanitizeLine strips CR/LF and other control characters from a fully
@@ -18,7 +19,7 @@ func sanitizeLine(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if r == '\n' || r == '\r' || (r < 0x20 && r != '\t') || r == 0x7f {
+		if unicode.IsControl(r) {
 			continue
 		}
 		b.WriteRune(r)

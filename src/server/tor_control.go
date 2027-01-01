@@ -382,7 +382,7 @@ func torVanityApplyHandler(w http.ResponseWriter, r *http.Request, tc TorControl
 			return
 		}
 		if strings.Contains(err.Error(), "no vanity candidates") || strings.Contains(err.Error(), "no vanity candidate matches") || (strings.Contains(err.Error(), "candidate") && strings.Contains(err.Error(), "not found")) {
-			handler.SendAPIResponseErrorForRequest(w, r, http.StatusNotFound, "NOT_FOUND", "errors.not_found", nil)
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "address", "reason": err.Error()})
 			return
 		}
 		torControlFailed(w, r, err.Error())

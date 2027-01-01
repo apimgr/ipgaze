@@ -14,9 +14,9 @@ require authentication.
 
 API responses that depend on the caller, request headers, or credentials use
 `Cache-Control: private, no-store`. Version responses use
-`public, max-age=30`. GraphQL uses that public policy only when every returned
-field is visitor-independent; a query containing per-request values such as
-`health` uses `private, no-store`.
+`public, max-age=30`. GraphQL GET and POST responses use
+`Cache-Control: private, no-store` because a query can include per-request
+fields such as `health`.
 
 When deployed behind a trusted proxy, caller identity uses the configured
 `proxy.ip_header` selection and validates forwarded
@@ -64,8 +64,10 @@ curl -q -LSsf https://YOUR_SERVER/8.8.8.8
 
 ## Versioned API
 
-The current API version is `v1`. API routes return JSON by default; appending
-`.txt` requests plain text where that operation supports it.
+The current API version is `v1`. API routes return JSON by default;
+`Accept: text/plain` and `.txt` requests use the documented text representation
+where that operation supports it. Health and GraphQL keep their defined bare
+JSON contracts, and binary downloads keep their original content type.
 
 Successful JSON responses use the `{ "ok": true, "data": ... }` envelope.
 Errors use `{ "ok": false, "error": "CODE", "message": "..." }`.
@@ -135,10 +137,12 @@ Health endpoints are the exception and return the bare health document.
 | `GET /api/v1/server/preferences/sync/import` | Import guest preferences and return applied/ignored fields |
 | `POST /api/v1/server/contact` | Submit a report for review, then repeat its fields with the review token and confirmation to deliver it. Security-report success includes its tracking ID and promises an acknowledgment email only when delivery succeeds |
 | `POST /server/contact` | Submit a report for review and confirm delivery; the browser form is CSRF-protected |
-| `POST /announcements/dismiss` | Dismiss a site announcement |
+| `POST /server/announcements/dismiss` | Dismiss a configured dismissible announcement for this browser |
+| `POST /server/consent` | Save cookie consent; browser forms redirect back, while fetch requests receive `204` |
+| `POST /server/ccpa` | Save the data-sale opt-out choice; browser forms redirect back, while fetch requests receive `204` |
 | `POST /api/v1/server/reports/{name}` | Submit browser reports to `csp`, `nel`, `default`, `deprecation`, `intervention`, `crash`, or `error` |
 | `GET /api/v1/cli/binaries/{filename}` | Download a published CLI binary; optional bearer auth follows `cli.binary_download.require_auth` |
-| `GET /api/v1/server/swagger` | OpenAPI document |
+| `GET /api/v1/server/swagger` | OpenAPI document, negotiated as JSON or plain text |
 | `GET` or `POST /api/v1/server/graphql` | Query-only GraphQL endpoint. GET requires `query`; without it, the server returns 422 with `application/graphql-response+json`. POST accepts GraphQL queries, never mutations |
 | `POST /api/v1/server/mcp` | MCP Streamable HTTP endpoint |
 
@@ -264,7 +268,7 @@ keys.
 | Request | Description |
 |---------|-------------|
 | `GET /server/docs/swagger` | Interactive Swagger UI |
-| `GET /api/swagger` | OpenAPI JSON, direct alias for the current API version |
+| `GET /api/swagger` | OpenAPI document, negotiated as JSON or plain text |
 | `GET /server/docs/graphql` | GraphiQL UI |
 | `GET` or `POST /api/graphql` | Query-only GraphQL direct alias; GET without `query` returns 422 with `application/graphql-response+json` |
 | `GET /api/autodiscover` | Unversioned `{ok,data}` discovery document containing `name`, `version`, `api.current_version`, public `urls`, and CLI `cli_versions` / `cli_min_version`; `onion` and `i2p` appear only when their overlay is running and `tor.expose` or `i2p.expose` is true |

@@ -176,4 +176,5 @@ func logGeoIPCountryBlock(manager *applog.Manager, r *http.Request, ip net.IP, c
 		Actor:   applog.AuditActor{Type: "anonymous", IP: clientIP},
 		Details: map[string]any{"country_code": countryCode},
 	}, userAgent)
+	manager.WriteSecurity("country_blocked country_code="+sanitizeLogValue(countryCode), sanitizeLogValue(clientIP))
 }

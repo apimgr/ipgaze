@@ -56,10 +56,9 @@ configuration stays active. Changes to `server.yml`, `server.d/`, or
 `secrets.yml` are hot-reloaded, except the settings documented as requiring a
 restart.
 
-The first run does not create files in `server.d/`. It records the detected
-system hostname in the informational `server.fqdn` setting and writes values
-seeded from init-only environment variables; when the server selects its first
-port, it adds that value to `server.yml` (port `80` in an application
+The first run does not create files in `server.d/`. It writes values seeded
+from init-only environment variables; when the server selects its first port,
+it adds that value to `server.yml` (port `80` in an application
 container, otherwise an available random port in `64000`–`64999`). A setting changed by the server is
 written to the file that currently supplies it; a setting supplied only by its
 built-in default is written to `server.yml`. Credentials are always written to
@@ -76,12 +75,21 @@ group or others can read or write (for example, a read-only `0644` mount) stops
 startup with configuration exit `78`; this applies equally to `server.yml`,
 `secrets.yml`, and every drop-in. An unfixable `server.d/` directory also
 stops startup. Backups include `server.d/` and `secrets.yml` when they exist.
-The archived copy blanks `server.token` and `backup.encryption.password`;
+The archived copy blanks `server.operator_token` and `backup.encryption.password`;
 restore keeps the target machine's operator token.
 
 There is no compatibility migration for old configuration names or paths.
 Only `server.yml`, `server.d/`, and `secrets.yml` are loaded. Recreate old
 settings with the current keys and move drop-ins into `server.d/` yourself.
+
+Builds with the app reset enabled remove an installation below the reset cutoff
+on its first server start. The reset drops application database tables and
+application cache keys, removes app-owned data, cache, log and backup contents,
+and retains only database connection settings in `server.yml` and `secrets.yml`.
+It also keeps the SSL, Tor and I2P directories and the audit log with its
+integrity files. Configured paths outside application-owned directories are
+left alone. This reset has no backup to restore; operators must reconfigure the
+installation.
 
 ### Operator Page Content
 
@@ -104,11 +112,10 @@ configuration uses `page:`.
 # IPGaze Server Configuration
 server:
   port: "64123"
-  fqdn: "ip.example.com"
   address: "[::]"
   mode: production
 
-log:
+logging:
   level: warn
 
 seo:
@@ -284,7 +291,7 @@ references inside configured string values are the documented exception.
 
 Directory variables apply on every start. For data, log, cache, and backup directories,
 precedence is the matching flag, then environment variable, then the matching
-`data.dir`, `log.dir`, `cache.dir`, or `backup.dir` key, then the platform default. `config.dir`
+`data.dir`, `logging.dir`, `cache.dir`, or `backup.dir` key, then the platform default. `config.dir`
 is not used to locate `server.yml`; `--config` and `CONFIG_DIR` do that.
 
 | Variable | Flag | Description |
@@ -387,29 +394,25 @@ persisted port; otherwise, the configured port is used.
 ## Scheduler
 
 The built-in scheduler is always active while the server runs. Task state and
-run history persist in `server.db`. Configure the scheduler timezone, startup
-catch-up window, and individual task schedules under `scheduler`:
+run history persist in `server.db`. Configure the scheduler timezone and the
+task settings listed in AI.md PART 18:
 
 ```yaml
 scheduler:
   timezone: America/New_York
-  catch_up_window: 1h
   backup_hourly:
     enabled: false
     schedule: "@hourly"
   blocklist_update:
     schedule: "0 4 * * *"
-    retry_on_fail: true
-    retry_delay: 1h
 ```
 
 Schedules accept five-field cron expressions, `@hourly`, `@daily`, `@weekly`,
-`@monthly`, and `@every` durations of at least 10 seconds. `geoip_update`,
-`blocklist_update`, and `cve_update` accept `enabled`, `schedule`,
-`retry_on_fail`, and `retry_delay`; other listed tasks accept `enabled` and
-`schedule`, except `database_check` and `disk_check`, which accept only
-`schedule`. All configured tasks accept `timeout` (default `1h`). Tasks marked
-required in the built-in task list cannot be disabled. The
+`@monthly`, and `@every` durations of at least 10 seconds. Only `geoip_update`,
+`blocklist_update`, `cve_update`, `update_check`, `backup_daily`, and
+`backup_hourly` accept `schedule` and `enabled`. `public_ip_refresh` accepts
+only `enabled`; all other built-in task schedules and retry behavior are fixed.
+The
 `--maintenance scheduler` commands inspect task state and history, run enabled
 tasks, or change eligible task settings; see the [CLI reference](cli.md).
 
@@ -645,6 +648,9 @@ the header to the one their front proxy controls.
 
 ### nginx
 
+Replace the example host port with the one printed by `docker compose port
+ipgaze 80`, unless `IPGAZE_HOST_PORT` was set to an explicit unused port.
+
 ```nginx
 location / {
     proxy_pass http://172.17.0.1:64580;
@@ -688,33 +694,39 @@ MCP-specific tokens.
 
 ## Caching
 
-Response/lookup caching is configured under `cache`:
+The cache directory is configured under `cache`. Backend settings live under
+`db.cache`:
 
 ```yaml
 cache:
   dir: /var/cache/ipgaze
-  # type: none, memory (default), valkey, or redis
-  type: memory
-  url: ""
-  host: localhost
-  port: 6379
-  username: ""
-  password: ""
-  db: 0
-  tls: false
-  tls_skip_verify: true
-  pool_size: 10
-  min_idle: 2
-  timeout: "5s"
-  prefix: "ipgaze:"
-  ttl: "1h"
+db:
+  cache:
+    type: memory
+    url: ""
+    host: localhost
+    port: 6379
+    user: ""
+    password: ""
+    db: 0
+    tls:
+      mode: ""
+      ca: ""
+      cert: ""
+      key: ""
+    pool_size: 10
+    timeout: 5s
+    key_prefix: "ipgaze:"
+    path: "{data_dir}/db/cache.db"
+    sync_interval: 30s
+    max_age: 1h
 ```
 
-Set `type: none` to disable caching entirely. The supported remote backends are
-Valkey and Redis. `cache.dir` selects the cache directory when neither
+Set `db.cache.type: none` to disable caching entirely. The supported remote
+backends are Valkey and Redis. `cache.dir` selects the cache directory when neither
 `--cache` nor `CACHE_DIR` is set.
 
-When `cache.url` is non-empty, it takes precedence over the individual
+When `db.cache.url` is non-empty, it takes precedence over the individual
 connection fields and its scheme selects `valkey` (`valkey://`, `valkeys://`,
 or `unix://`) or `redis` (`redis://` or `rediss://`). An invalid or unsupported
 URL is ignored with one warning; the next lower configuration layer is used,
@@ -752,7 +764,7 @@ limit:
 ```
 
 Counters use sliding windows persisted in `server.db` by default. When
-`cache.type` is `valkey` or `redis`, the counters use that external
+`db.cache.type` is `valkey` or `redis`, the counters use that external
 cache instead, so rate limits are shared across server instances. Anonymous
 requests use the normalized client IP; authenticated requests use the
 validated token, and strict token actions use the owner identity.
@@ -773,9 +785,9 @@ under `limit` in `server.yml` or a `server.d/` drop-in:
 limit:
   max_body_size: 10MB
   max_active_requests: 128
-  read_timeout: 30s
-  write_timeout: 30s
-  idle_timeout: 120s
+  timeout:
+    read: 30s
+    write: 30s
 ```
 
 `max_active_requests` is optional. When omitted, the limit is
@@ -795,7 +807,7 @@ is not part of `make test`. The generator runs in a separate Docker container,
 opens up to 500,000 HTTP/1.1 keep-alive connections to the production router,
 and confirms each with `/server/healthz`. It opens at most 5,000 connections
 per second and probes each connection at staggered intervals shorter than half
-the configured idle timeout. The hold lasts three minutes. The run samples a
+the fixed 120-second idle timeout. The hold lasts three minutes. The run samples a
 1% target latency baseline, requires hold p99 to stay within twice that value,
 then closes all but 10% of connections in steps of at most 5,000 per second
 and runs a separate two-minute soak with its own resource baseline. Bounded
@@ -1004,19 +1016,17 @@ maintenance:
   self_healing:
     retry_interval: 30s
     max_attempts: 0
-  notify:
-    on_enter: true
-    on_exit: true
 ```
 
 `max_attempts: 0` retries without a limit. A positive value stops retries at
 that count, leaves `/server/healthz` available with `exhausted: true`, and
 requires the operator to fix the cause and restart the service. Health status
-then includes attempt and retry timestamps. A restart clears the in-memory
-attempt count; if the prior process exhausted retries, the operator receives
-the `maintenance_recovered` email after the restarted service passes its
-health probe. Non-duplicate database column-add failures also allow startup to
-continue and mark the database health check as degraded.
+then includes attempt and retry timestamps. Maintenance e-mail delivery is
+controlled by the corresponding names in `notify.email.events`. A restart
+clears the in-memory attempt count; if the prior process exhausted retries,
+the operator receives the `maintenance_recovered` e-mail after the restarted
+service passes its health probe. Non-duplicate database column-add failures
+also allow startup to continue and mark the database health check as degraded.
 
 ## Server Administration
 
@@ -1027,34 +1037,35 @@ credentials are stored in `secrets.yml`. See
 
 ## Logging
 
-Logging settings use the root `log` section. Each log kind has a format and
-file key; shared rotation and retention settings apply unless a per-kind
-setting overrides them. Audit logging is enabled by default. In system mode,
-`log.audit.group` controls the group-readable audit directory and file; that
-setting and `log.audit.file` take effect at the next start.
+Logging settings use the root `logging` section. Global rotation compression
+is controlled by `logging.compress` and applies to every writer. The audit
+output format is configured at `logging.audit_log.format`, which defaults to
+OCSF JSON Lines and accepts `ocsf` or `cef`. Audit logging is enabled by
+default. In system mode,
+`logging.audit_log.group` controls the group-readable audit directory and file; that
+setting and `logging.audit_log.file` take effect at the next start.
 
 ```yaml
-log:
+logging:
   level: warn
   rotate: weekly,50MB
-  keep: none
-  access:
-    type: apache
+  retention: 0
+  compress: true
+  access_log:
+    format: apache
     file: access.log
-  error:
-    type: text
+  error_log:
     file: error.log
-  audit:
-    enabled: true
-    type: json
+  audit_log:
     file: audit.log
+    format: ocsf
     rotate: daily
-    group: ""
+    retention: 0
 ```
 
-Remote Loki and syslog delivery are configured under `metrics.loki.*` and
-`log.syslog.*`. `metrics.loki.debug` and `log.syslog.forward_debug` route debug
-lines to only their named sink; `log.include_debug` enables them for both.
+Remote Loki and syslog delivery are configured under `metric.loki.*` and
+`logging.syslog.*`. `metric.loki.debug` and `logging.syslog.debug` route debug
+lines to their named sink.
 Their queues are bounded and delivery is asynchronous. Loki
 credentials are not generated except for the pull token protecting the local
 status endpoint; syslog TLS verifies peers by default. Configure referenced
@@ -1079,15 +1090,15 @@ full archive. Configure retention under `backup.retention`:
 ```yaml
 backup:
   retention:
-    max_backups: 1
-    keep_weekly: 0
-    keep_monthly: 0
-    keep_yearly: 0
-    max_total_size: "10%"
+    daily: 1
+    weekly: 0
+    monthly: 0
+    yearly: 0
+    max_size: "10%"
 ```
 
 Retention protects a full backup referenced by the current daily or hourly
-incremental. `max_total_size`, when set above zero, may override count-based
+incremental. `max_size`, when set above zero, may override count-based
 retention. Configure the optional encryption password as the secret
 `backup.encryption.password` in `secrets.yml`; the read-only
 `backup.encryption.enabled` value is derived from whether that password exists.
@@ -1131,8 +1142,8 @@ URLs for those drivers. Configure libSQL credentials directly in
 `db.token` in `secrets.yml`; saved URLs contain no query parameters. MSSQL database names use the `database` query option;
 for example, `sqlserver://user:password@db.example:1433?database=ipgaze&encrypt=true`.
 Connection credentials are kept in `secrets.yml`. TLS CA and client certificate
-files belong under `{config_dir}/ssl/` and use `db.ssl_ca`, `db.ssl_cert`, and
-`db.ssl_key`.
+files belong under `{config_dir}/ssl/` and use `db.tls.ca`, `db.tls.cert`, and
+`db.tls.key`.
 
 The remote database is authoritative during normal operation and for conflicts.
 During an outage, writes acknowledged by the mirror are replayed on recovery.
@@ -1148,23 +1159,21 @@ Reads older than `max_age` use the remote while it is reachable.
 ```yaml
 server:
   port: "64123"
-  fqdn: "ip.example.com"
   address: "[::]"
   mode: production
 
-log:
+logging:
   level: warn
 
 scheduler:
   timezone: America/New_York
-  catch_up_window: 1h
 
 branding:
   title: "IPGaze"
   description: ""
 
 ssl:
-  enabled: false
+  enabled: auto
   cert: ""
   key: ""
   min_version: TLS1.2
@@ -1197,9 +1206,9 @@ The following is the current canonical key matrix from AI.md PART 12. The
 specification defines the default and meaning for every key below. All keys
 reload when configuration changes except `server.port`, `server.address`, the
 TLS listener keys (`ssl.enabled`, `ssl.cert`, `ssl.key`, `ssl.min_version`),
-`db.*`, `server.daemonize`, `server.pid`, `log.audit.group`, and
-`log.audit.file`; those take effect at the next start. Old key names are not
-accepted; configure the current keys listed here.
+`db.*`, `server.daemonize`, `server.pid_file`, `logging.audit_log.group`, and
+`logging.audit_log.file`; those take effect at the next start. Old key names
+are not accepted; configure the current keys listed here.
 
 #### `server.*`: Server identity
 
@@ -1208,12 +1217,11 @@ accepted; configure the current keys listed here.
 | `server.port` | `{random}` | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it |
 | `server.address` | `"[::]"` | Listen address; quote it, a bare `[::]` is a YAML list (default dual-stack) |
 | `server.mode` | `production` | `production`, `development` or `debug` (explicit opt-in) |
-| `server.fqdn` | `{hostname}` | Host name detected at first run, informational: `DOMAIN` fixes the public host |
 | `server.api_version` | `v1` | API version prefix of `/api/{api_version}/` routes |
-| `server.pid` | `true` | Create and check the PID file at start (false: none outside containers) |
+| `server.pid_file` | `true` | Create and check the PID file at start (false: none outside containers) |
 | `server.daemonize` | `false` | Detach from the terminal at start (a service manager is the normal way) |
-| `server.baseurl` | `/` | Path prefix when served below a sub-path; empty or `/` serves from the root |
-| `server.token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
+| `server.base_path` | `/` | Path prefix when served below a sub-path; empty or `/` serves from the root |
+| `server.operator_token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
 
 #### `output.*`: Terminal output
 
@@ -1233,33 +1241,15 @@ accepted; configure the current keys listed here.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `data.dir` | `{data_dir}` | Data directory (`--data`, then `DATA_DIR`, then this key) |
-| `data.cve.source` | `"https://services.nvd.nist.gov/rest...` | NVD (NIST National Vulnerability Database) |
-| `data.cve.api_key` | `""` | Optional NVD API key (secret) |
+| `data.nvd.url` | `"https://nvd.nist.gov/feeds/json/cve/2.0"` | NVD JSON 2.0 feed directory; the server verifies feed metadata and uncompressed SHA-256 values |
 | `data.trivy.enabled` | `false` | Aqua Trivy vulnerability database (optional, for container scanning) |
-| `data.trivy.source` | `"ghcr.io/aquasecurity/trivy-db:2"` | Trivy database source (OCI layer, schema version 2) |
+| `data.trivy.url` | `"ghcr.io/aquasecurity/trivy-db:2"` | Trivy database source (OCI layer, schema version 2) |
 
-#### `cache.*`: Cache
+#### `cache.*`: Cache directory
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `cache.dir` | `{cache_dir}` | Cache directory (`--cache`, then `CACHE_DIR`, then this key) |
-| `cache.type` | `memory` | `none`, `memory`, `valkey` or `redis` (external cache backends) |
-| `cache.url` | `""` | Connection URL; when set it wins over host, port, password and db |
-| `cache.host` | `localhost` | Individual connection settings (alternative to url) |
-| `cache.port` | `6379` | Cache port |
-| `cache.username` | `""` | ACL username (Redis 6+) |
-| `cache.password` | `""` | Cache password (secret) |
-| `cache.db` | `0` | Cache database number |
-| `cache.tls` | `false` | TLS settings (for secure connections) |
-| `cache.tls_skip_verify` | `true` | true = accept any certificate (self-signed) |
-| `cache.tls_ca` | `""` | Private CA and client certificate |
-| `cache.tls_cert` | `""` | Client certificate for TLS |
-| `cache.tls_key` | `""` | Client key for TLS |
-| `cache.pool_size` | `10` | Connection pool |
-| `cache.min_idle` | `2` | Minimum idle connections |
-| `cache.timeout` | `5s` | Operation timeout |
-| `cache.prefix` | `"{project_name}:"` | Key prefix to avoid collisions (use unique prefix per app) |
-| `cache.ttl` | `1h` | Default TTL |
 
 The server warms two derived metadata entries at startup and after successful
 dataset refreshes: `security:blocklist` contains source IDs, valid rule counts,
@@ -1277,13 +1267,27 @@ schedule refreshes.
 | `db.host` | `localhost` | Remote database host or supported Unix socket, used when `db.url` is empty |
 | `db.port` | `""` | Driver default port when empty: PostgreSQL 5432, MySQL/MariaDB 3306, MSSQL 1433 |
 | `db.name` | `ipgaze` | Remote database name |
-| `db.username` | `ipgaze` | Remote database user |
+| `db.user` | `ipgaze` | Remote database user |
 | `db.password` | `""` | Remote database password (secret, kept in `secrets.yml`) |
-| `db.sslmode` | `""` | `disable`, `prefer`, `require`, `verify-ca`, or `verify-full`; empty follows connection-string TLS options |
-| `db.ssl_ca` | `""` | Private CA certificate path under `{config_dir}/ssl/` |
-| `db.ssl_cert` | `""` | Client certificate path under `{config_dir}/ssl/` for mutual TLS |
-| `db.ssl_key` | `""` | Client private key path under `{config_dir}/ssl/` for mutual TLS |
+| `db.tls.mode` | `""` | `disable`, `prefer`, `require`, `verify-ca`, or `verify-full`; empty follows connection-string TLS options |
+| `db.tls.ca` | `""` | Private CA certificate path under `{config_dir}/ssl/` |
+| `db.tls.cert` | `""` | Client certificate path under `{config_dir}/ssl/` for mutual TLS |
+| `db.tls.key` | `""` | Client private key path under `{config_dir}/ssl/` for mutual TLS |
 | `db.token` | `""` | libSQL auth token (secret, kept in `secrets.yml`; "Secrets File") |
+| `db.cache.type` | `memory` | `none`, `memory`, `valkey` or `redis` |
+| `db.cache.url` | `""` | Cache connection URL; when set it wins over separate fields |
+| `db.cache.host` | `localhost` | Cache server host |
+| `db.cache.port` | `6379` | Cache server port |
+| `db.cache.user` | `""` | Cache ACL user |
+| `db.cache.password` | `""` | Cache password (secret, kept in `secrets.yml`) |
+| `db.cache.db` | `0` | Numbered database on the cache server |
+| `db.cache.tls.mode` | `""` | `off`, `require`, `verify-ca` or `verify-full`; empty follows the URL scheme |
+| `db.cache.tls.ca` | `""` | CA file to trust for the cache server |
+| `db.cache.tls.cert` | `""` | Client certificate file for the cache |
+| `db.cache.tls.key` | `""` | Key file of that client certificate |
+| `db.cache.pool_size` | `10` | Most connections to the cache server |
+| `db.cache.timeout` | `5s` | Cache operation timeout |
+| `db.cache.key_prefix` | `"{project_name}:"` | Prefix for application cache keys |
 | `db.cache.path` | `{data_dir}/db/cache.db` | Local SQLite mirror file kept beside a remote primary database |
 | `db.cache.sync_interval` | `30s` | How often the mirror pulls changes from the remote |
 | `db.cache.max_age` | `1h` | Mirror age after which a read goes to the remote while it is reachable |
@@ -1292,79 +1296,69 @@ schedule refreshes.
 | `db.pool.max_lifetime` | `5m` | Max connection lifetime |
 | `db.pool.max_idle_time` | `1m` | Max idle time before close |
 
-#### `log.*`: Logging
+#### `logging.*`: Logging
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `log.dir` | `{log_dir}` | Log directory (`--log`, then `LOG_DIR`, then this key) |
-| `log.level` | `""` | `debug`, `info`, `warn` or `error`; empty follows the mode |
-| `log.access.type` | `apache` | Access log layout: `apache`, `nginx`, `json` or `custom` |
-| `log.access.file` | `access.log` | Access log file name inside `log.dir` |
-| `log.error.file` | `error.log` | Error log file name inside `log.dir` |
-| `log.custom` | `""` | Format string used when a kind's `type` is `custom` |
-| `log.rotate` | `weekly,50MB` | Rotation policy for every log: `{daily\|weekly\|monthly}[,{size}]` |
-| `log.keep` | `none` | Rotated files kept; `none` keeps what the rotation policy leaves |
-| `log.access.rotate` | `monthly` | Rotation policy of the access log, overriding `log.rotate` |
-| `log.server.type` | `text` | Server log format |
-| `log.error.type` | `text` | Error log format |
-| `log.audit.enabled` | `true` | Write the audit log |
-| `log.audit.type` | `json` | Audit log format |
-| `log.audit.rotate` | `daily` | Rotation policy of the audit log |
-| `log.audit.compress` | `false` | Compress rotated logs (only useful if keep > 0) |
-| `log.security.type` | `fail2ban` | Security log format |
-| `log.debug.enabled` | `false` | Debug log has an enabled flag since it's for troubleshooting only |
-| `log.debug.type` | `text` | Debug log format |
-| `log.protocol.smtp.delivery.file` | `maillog` | Conventional SMTP delivery outcome log filename inside `log.dir` |
-| `log.protocol.smtp.delivery.type` | `text` | SMTP delivery log format: `text` or `json` |
-| `log.syslog.enabled` | `false` | requires a valid address when enabled |
-| `log.syslog.forward_debug` | `false` | true also forwards the debug stream to this sink only |
-| `log.syslog.address` | `""` | Syslog target `host:port` or Unix socket path; empty = no syslog |
-| `log.syslog.transport` | `udp` | `udp`, `tcp` or `tls` |
-| `log.syslog.app_name` | `"{project_name}"` | Syslog APP-NAME |
-| `log.syslog.facility` | `user` | Syslog facility |
-| `log.syslog.tls_verify_peer` | `true` | Verify the syslog server certificate (TLS only) |
-| `log.syslog.tls_ca_file` | `""` | CA bundle for the syslog server |
-| `log.syslog.tls_client_cert_file` | `""` | Client certificate for mutual TLS to syslog |
-| `log.syslog.tls_client_key_file` | `""` | Client key for mutual TLS to syslog |
-| `log.audit.file` | `audit.log` | Audit log file name inside `log.dir` |
-| `log.audit.keep` | `none` | none, N, Nd, Nw, Nm |
-| `log.audit.group` | `""` | System mode: an existing group that may read the audit log; empty = none |
-| `log.audit.include_user_agent` | `true` | Add the User-Agent to audit entries |
-| `log.include_debug` | `false` | Include debug lines in every enabled remote log sink; `log.syslog.forward_debug` and `metrics.loki.debug` can enable one sink independently |
+| `logging.dir` | `{log_dir}` | Log directory (`--log`, then `LOG_DIR`, then this key) |
+| `logging.level` | `""` | `debug`, `info`, `warn` or `error`; empty follows the mode |
+| `logging.rotate` | `weekly,50MB` | Rotation policy for every log |
+| `logging.retention` | `0` | Rotated files kept by count or age; `0` keeps none |
+| `logging.compress` | `true` | Compress rotated files for every log writer |
+| `logging.access_log.file` | `access.log` | Access log file name or path |
+| `logging.access_log.format` | `apache` | `apache`, `apache_common`, `nginx`, `json` or `custom` |
+| `logging.access_log.pattern` | `""` | Custom access log pattern |
+| `logging.access_log.rotate` | `monthly` | Access log rotation policy |
+| `logging.server_log.file` | `server.log` | Server log file name or path |
+| `logging.error_log.file` | `error.log` | Error log file name or path |
+| `logging.debug_log.file` | `debug.log` | Debug log file name or path; written only in debug mode |
+| `logging.security_log.file` | `security.log` | Security log file name or path |
+| `logging.security_log.format` | `fail2ban` | `fail2ban`, `syslog`, `cef`, `json` or `text` |
+| `logging.audit_log.file` | `audit.log` | Audit log file name inside `logging.dir` |
+| `logging.audit_log.format` | `ocsf` | `ocsf` (OCSF JSON Lines) or `cef` |
+| `logging.audit_log.rotate` | `daily` | Audit log rotation policy |
+| `logging.audit_log.retention` | `0` | Audit rotated files kept by count or age |
+| `logging.audit_log.group` | `""` | System mode: an existing group that may read the audit log |
+| `logging.audit_log.include_user_agent` | `true` | Record request User-Agent values in audit entries |
+| `logging.protocol.smtp.delivery.file` | `maillog` | SMTP delivery outcome log filename inside `logging.dir` |
+| `logging.protocol.smtp.delivery.format` | `text` | SMTP delivery log format: `text` or `json` |
+| `logging.syslog.address` | `""` | Syslog host, host:port or absolute Unix socket path; empty disables syslog |
+| `logging.syslog.transport` | `udp` | `udp`, `tcp` or `tls` |
+| `logging.syslog.facility` | `user` | Syslog facility |
+| `logging.syslog.debug` | `false` | Also send debug lines to syslog while debug mode produces them |
+| `logging.syslog.tls.verify` | `true` | Verify the syslog server certificate |
+| `logging.syslog.tls.ca` | `""` | CA bundle for the syslog server |
+| `logging.syslog.tls.cert` | `""` | Client certificate for mutual TLS to syslog |
+| `logging.syslog.tls.key` | `""` | Client key for mutual TLS to syslog |
 
 The SMTP delivery stream records redacted connection-test and delivery
 outcomes, recipient counts, and static failure stages. It never records
 addresses, message content, destination hosts, credentials, or raw SMTP error
 text. It uses the same rotation and retention settings as the other log files.
 
-#### `metrics.*`: Metrics and Loki
+#### `metric.*`: Metrics and Loki
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `metrics.loki.url` | `""` | Full Loki push URL ending in `/loki/api/v1/push`; empty = no Loki forwarding |
-| `metrics.loki.token.push` | `""` | Bearer token sent to Loki on every push (secret, set by the operator, never generated) |
-| `metrics.loki.token.pull` | `""` | Token that protects `/server/metrics/loki` (secret, generated into `secrets.yml` when unset) |
-| `metrics.loki.enabled` | `false` | Forward logs to Loki; requires a valid `metrics.loki.url` |
-| `metrics.loki.debug` | `false` | true also forwards the debug stream to this sink only |
-| `metrics.loki.tenant` | `""` | Loki tenant ID (`X-Scope-OrgID`) |
-| `metrics.loki.username` | `""` | secret for Basic authentication |
-| `metrics.loki.password` | `""` | secret for Basic authentication |
-| `metrics.loki.environment` | `""` | Value of the `environment` label |
-| `metrics.enabled` | `true` | Serve the metrics endpoint |
-| `metrics.root.enabled` | `true` | Also serve metrics at the root path |
-| `metrics.allow_unauthenticated` | `false` | Skip metrics token checks, for firewalled internal networks only |
-| `metrics.prometheus.token` | `""` | Per-service bearer tokens - generated into secrets.yml when unset |
-| `metrics.grafana.token` | `""` | Bearer token for Grafana scrapes (secret) |
-| `metrics.include_system` | `true` | Include system metrics (CPU, memory, disk) |
-| `metrics.include_runtime` | `true` | Include runtime metrics |
-| `metrics.duration_buckets` | `[0.001, 0.005, 0.01, 0.025, 0.05, 0...` | Histogram buckets for request duration (seconds) |
-| `metrics.size_buckets` | `[100, 1000, 10000, 100000, 1000000,...` | Histogram buckets for request size (bytes) |
+| `metric.enabled` | `true` | Serve the metrics endpoint |
+| `metric.root_alias` | `true` | Also serve metrics at `/metrics` |
+| `metric.allow_unauthenticated` | `false` | Skip service-token checks on a firewalled internal network |
+| `metric.prometheus.token` | `""` | Token Prometheus sends to scrape (generated in `secrets.yml` when unset) |
+| `metric.grafana.token` | `""` | Token Grafana sends to scrape (generated in `secrets.yml` when unset) |
+| `metric.loki.url` | `""` | Full Loki push URL ending in `/loki/api/v1/push`; empty disables forwarding |
+| `metric.loki.user` | `""` | User for Loki Basic authentication (secret) |
+| `metric.loki.password` | `""` | Password for Loki Basic authentication (secret) |
+| `metric.loki.push_token` | `""` | Bearer token sent to Loki on every push (secret, operator-set) |
+| `metric.loki.status_token` | `""` | Token protecting `/server/metrics/loki` (generated in `secrets.yml` when unset) |
+| `metric.loki.tenant` | `""` | Loki tenant ID (`X-Scope-OrgID`) |
+| `metric.loki.environment` | `""` | Value of the `environment` label |
+| `metric.loki.debug` | `false` | Also forward debug lines to this sink |
 
 #### `ssl.*`: TLS
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `ssl.enabled` | `false` | Serve HTTPS directly (false: plain HTTP behind a reverse proxy) |
+| `ssl.enabled` | `auto` | `auto` enables HTTPS when a matching valid certificate exists or Let's Encrypt is enabled; `true` forces HTTPS; `false` disables HTTPS except for HTTPS-only/dual-port listener modes |
 | `ssl.letsencrypt.enabled` | `false` | Obtain and renew certificates from Let's Encrypt |
 | `ssl.cert` | `""` | Manual certificate path (PEM, full chain; user managed, no auto-renewal); when set and loadable the pair is used INSTEAD of auto-detection |
 | `ssl.key` | `""` | Manual private-key path (PEM); empty means the key is in the `ssl.cert` file; a key without `ssl.cert` is ignored with ONE warning; a pair that cannot be loaded is ONE warning and auto-detection applies ("Startup Never Fails") |
@@ -1373,13 +1367,13 @@ text. It uses the same rotation and retention settings as the other log files.
 | `ssl.letsencrypt.challenge` | `http-01` | http-01, tls-alpn-01, dns-01 |
 | `ssl.letsencrypt.staging` | `false` | Use staging server for testing |
 | `ssl.letsencrypt.domains` | `[]` | Certificate domains |
-| `ssl.letsencrypt.dns_provider` | `""` | DNS provider ID; used by the `dns-01` challenge only |
-| `ssl.letsencrypt.dns_credentials_{NAME}` | (provider) | One provider credential per `NAME` (for example `DNSUPDATE_TSIG_KEY`), kept in `secrets.yml` |
-| `ssl.letsencrypt.dns_credentials` | `{}` | Provider credentials as `KEY: value` pairs (secrets) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_NAMESERVER` | `"ns1.example.com:53"` | DNS provider credential `DNSUPDATE_NAMESERVER` (secret) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_KEY` | `"acme"` | DNS provider credential `DNSUPDATE_TSIG_KEY` (secret) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_ALGORITHM` | `"hmac-sha256."` | DNS provider credential `DNSUPDATE_TSIG_ALGORITHM` (secret) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_SECRET` | `"{base64_secret}"` | DNS provider credential `DNSUPDATE_TSIG_SECRET` (secret) |
+| `ssl.letsencrypt.dns.provider` | `""` | DNS provider ID; used by the `dns-01` challenge only |
+| `ssl.letsencrypt.dns.credentials.{NAME}` | (provider) | One provider credential per `NAME` (for example `DNSUPDATE_TSIG_KEY`), kept in `secrets.yml` |
+| `ssl.letsencrypt.dns.credentials` | `{}` | Provider credentials as `KEY: value` pairs (secrets) |
+| `ssl.letsencrypt.dns.credentials.DNSUPDATE_NAMESERVER` | `"ns1.example.com:53"` | DNS provider credential `DNSUPDATE_NAMESERVER` (secret) |
+| `ssl.letsencrypt.dns.credentials.DNSUPDATE_TSIG_KEY` | `"acme"` | DNS provider credential `DNSUPDATE_TSIG_KEY` (secret) |
+| `ssl.letsencrypt.dns.credentials.DNSUPDATE_TSIG_ALGORITHM` | `"hmac-sha256."` | DNS provider credential `DNSUPDATE_TSIG_ALGORITHM` (secret) |
+| `ssl.letsencrypt.dns.credentials.DNSUPDATE_TSIG_SECRET` | `"{base64_secret}"` | DNS provider credential `DNSUPDATE_TSIG_SECRET` (secret) |
 
 #### `limit.*`: Limits
 
@@ -1400,17 +1394,22 @@ text. It uses the same rotation and retention settings as the other log files.
 | `limit.global_burst` | `240` | per minute per IP (per token when authenticated) (absolute ceiling across all endpoint types) |
 | `limit.max_body_size` | `10MB` | Largest accepted request body |
 | `limit.max_active_requests` | CPU-scaled | Optional override; omit to use `max(32, min(4096, logical CPUs × 64))` |
-| `limit.read_timeout` | `30s` | HTTP read timeout |
-| `limit.write_timeout` | `30s` | HTTP write timeout |
-| `limit.idle_timeout` | `120s` | HTTP keep-alive idle timeout |
+| `limit.timeout.read` | `30s` | Read timeout for standard requests |
+| `limit.timeout.write` | `30s` | Write timeout for standard requests |
+
+All routes default to the `standard` class and use the configured read and
+write deadlines. Request headers have a fixed 10-second deadline. The CLI
+binary download route has no total deadline and closes after 60 seconds without
+write progress. Upload, download, and stream routes share a fixed limit of
+eight active transfers per client; allowlisted clients are exempt. Standard
+idle keep-alive connections close after 120 seconds. The HTTP server does not
+apply a whole-request read or write timeout.
 
 #### `compression.*`: Compression
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `compression.enabled` | `true` | Compress responses (gzip, brotli) when the client accepts it |
-| `compression.level` | `5` | Compression level 1-9 |
-| `compression.types` | `- text/html - text/css - text/javas...` | MIME types to compress |
+| `compression.level` | `5` | Compression effort 1-9 (gzip, brotli); `0` turns compression off |
 
 #### `web.*`: Web
 
@@ -1456,7 +1455,7 @@ text. It uses the same rotation and retention settings as the other log files.
 | `web.ui.accent` | `""` | Brand color `#RRGGBB`; empty = built-in |
 | `web.announcements.enabled` | `true` | Show announcement banners |
 | `web.announcements.messages` | `[]` | List of announcement messages |
-| `web.csrf.enabled` | `true` | CSRF protection; disable only for an API-only deployment with no browser forms |
+| `web.csrf.enabled` | `true` | CSRF protection with the project-scoped `ipgaze_csrf` cookie (`SameSite=Lax`); disable only for an API-only deployment with no browser forms |
 | `web.csrf.secure` | `auto` | `Secure` flag of the CSRF cookie: `auto` follows the scheme |
 | `web.csrf.exempt_paths` | `[]` | Frontend paths exempt from CSRF (globs); `/api/**` never needs one |
 | `web.security.policy` | `""` | Disclosure policy page body (Markdown); empty uses the built-in safe-harbor text |
@@ -1521,37 +1520,19 @@ text. It uses the same rotation and retention settings as the other log files.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `notify.email.smtp_host` | `""` | SMTP host; empty autodetects a local server |
-| `notify.email.smtp_port` | `587` | SMTP port |
-| `notify.email.smtp_username` | `""` | SMTP user |
-| `notify.email.smtp_password` | `""` | SMTP password (secret) |
-| `notify.email.smtp_tls` | `auto` | `auto`, `starttls`, `tls` or `none` |
-| `notify.email.from_name` | `""` | Sender name; empty = the application title |
-| `notify.email.from_email` | `""` | Sender address; empty = `no-reply@{fqdn}` |
+| `notify.email.smtp.host` | `""` | SMTP host; empty autodetects a local server |
+| `notify.email.smtp.port` | `587` | SMTP port |
+| `notify.email.smtp.user` | `""` | SMTP user |
+| `notify.email.smtp.password` | `""` | SMTP password (secret) |
+| `notify.email.smtp.tls.mode` | `auto` | `auto`, `starttls`, `tls` or `none` |
+| `notify.email.from.name` | `""` | Sender name; empty = the application title |
+| `notify.email.from.address` | `""` | Sender address; empty = `no-reply@{fqdn}` |
 | `notify.email.reply_to` | `""` | Reply-To address of outgoing e-mail; empty = none |
-| `notify.database_error.enabled` | `true` | Notify on repeated database errors |
-| `notify.database_error.failures` | `3` | Failures before notifying |
-| `notify.database_error.repeat` | `24h` | Minimum time between repeats |
-| `notify.disk_low.enabled` | `true` | Notify when free disk space is low |
-| `notify.disk_low.threshold_percent` | `85` | Used-space percent that triggers it |
-| `notify.disk_low.repeat` | `24h` | Minimum time between repeats |
+| `notify.disk_low.threshold` | `85` | Used-space percent that triggers warnings; `0` disables warnings |
 | `notify.webui.position` | `top-right` | Toast position |
 | `notify.webui.duration` | `3` | Success and info toast seconds (0 = manual) |
 | `notify.webui.warning_duration` | `5` | Warning toast seconds (0 = manual) |
-| `notify.email.events_startup` | `false` | E-mail on startup |
-| `notify.email.events_shutdown` | `false` | E-mail on shutdown |
-| `notify.email.events_backup_complete` | `false` | E-mail on backup complete |
-| `notify.email.events_backup_failed` | `true` | E-mail on backup failed |
-| `notify.email.events_ssl_expiring` | `true` | E-mail on ssl expiring |
-| `notify.email.events_ssl_renewed` | `false` | E-mail on ssl renewed |
-| `notify.email.events_ssl_renewal_failed` | `true` | E-mail on ssl renewal failed |
-| `notify.email.events_security_alert` | `true` | E-mail on security alert |
-| `notify.email.events_scheduler_error` | `true` | E-mail on scheduler error |
-| `notify.email.events_update_available` | `false` | E-mail on update available |
-| `notify.email.events_update_installed` | `true` | E-mail on update installed |
-| `notify.email.events_update_failed` | `true` | E-mail on update failed |
-| `notify.email.events_update_staged` | `true` | E-mail on update staged |
-| `notify.email.events_ip_blocked` | `false` | E-mail on an IP block (through the `security_alert` template) |
+| `notify.email.events` | `[backup_failed, ssl_expiring, ssl_renewal_failed, security_alert, scheduler_error, update_installed, update_failed, update_staged, maintenance_entered, maintenance_recovered]` | Event names that send e-mail; `startup`, `shutdown`, `backup_complete`, `ssl_renewed`, `update_available` and `ip_blocked` are also listable |
 
 #### `contact.*`: Contacts
 
@@ -1596,52 +1577,20 @@ text. It uses the same rotation and retention settings as the other log files.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `scheduler.geoip_update.enabled` | `true` | Run the geoip update task |
-| `scheduler.geoip_update.schedule` | `"0 3 * * 0"` | Cron expression or `@every {duration}` |
-| `scheduler.geoip_update.retry_on_fail` | `true` | Retry the geoip update task after a failure |
-| `scheduler.geoip_update.retry_delay` | `1h` | Wait before the retry |
-| `scheduler.blocklist_update.enabled` | `true` | Run the blocklist update task |
-| `scheduler.blocklist_update.schedule` | `"0 4 * * *"` | Cron expression or `@every {duration}` |
-| `scheduler.blocklist_update.retry_on_fail` | `true` | Retry the blocklist update task after a failure |
-| `scheduler.blocklist_update.retry_delay` | `1h` | Wait before the retry |
-| `scheduler.cve_update.enabled` | `true` | Run the cve update task |
-| `scheduler.cve_update.schedule` | `"0 5 * * *"` | Cron expression or `@every {duration}` |
-| `scheduler.cve_update.retry_on_fail` | `true` | Retry the cve update task after a failure |
-| `scheduler.cve_update.retry_delay` | `5m` | Wait before the retry |
-| `scheduler.log_rotation.enabled` | `true` | Run the log rotation task |
-| `scheduler.log_rotation.schedule` | `"0 0 * * *"` | Cron expression or `@every {duration}` |
-| `scheduler.token_cleanup.enabled` | `true` | Run the token cleanup task |
-| `scheduler.token_cleanup.schedule` | `"@every 15m"` | Cron expression or `@every {duration}` |
-| `scheduler.backup_daily.enabled` | `true` | Run the backup daily task |
-| `scheduler.backup_daily.schedule` | `"0 2 * * *"` | Cron expression or `@every {duration}` |
-| `scheduler.ssl_renewal.enabled` | `true` | Run the ssl renewal task |
-| `scheduler.ssl_renewal.schedule` | `"0 3 * * *"` | Cron expression or `@every {duration}` |
-| `scheduler.healthcheck_self.enabled` | `true` | Run the healthcheck self task |
-| `scheduler.healthcheck_self.schedule` | `"@every 5m"` | Cron expression or `@every {duration}` |
-| `scheduler.tor_health.enabled` | `true` | Run the tor health task |
-| `scheduler.tor_health.schedule` | `"@every 10m"` | Cron expression or `@every {duration}` |
-| `scheduler.timezone` | `America/New_York` | Timezone of scheduled tasks |
-| `scheduler.catch_up_window` | `1h` | Catch-up window |
-| `scheduler.update_check.schedule` | `"0 6 * * *"` | Cron expression or `@every {duration}` |
-| `scheduler.update_check.enabled` | `true` | Run the update check task |
-| `scheduler.public_ip_refresh.schedule` | `"@every 12h"` | Cron expression or `@every {duration}` |
-| `scheduler.public_ip_refresh.enabled` | `true` | Run the public ip refresh task |
-| `scheduler.keyserver_retry.schedule` | `"@every 15m"` | Cron expression or `@every {duration}` |
-| `scheduler.keyserver_retry.enabled` | `true` | Run the keyserver retry task |
-| `scheduler.backup_hourly.schedule` | `"@hourly"` | Cron expression or `@every {duration}` |
-| `scheduler.backup_hourly.enabled` | `false` | Run the backup hourly task |
-| `scheduler.database_check.schedule` | `"@every 1m"` | Cron expression or `@every {duration}` |
-| `scheduler.disk_check.schedule` | `"@every 5m"` | Cron expression or `@every {duration}` |
-| `scheduler.security_cleanup.enabled` | `true` | Run the security cleanup task |
-| `scheduler.security_cleanup.schedule` | `"30 3 * * *"` | Cron expression or `@every {duration}` |
-| `scheduler.ip_block_cleanup.enabled` | `true` | Run the ip block cleanup task |
-| `scheduler.ip_block_cleanup.schedule` | `"@every 1m"` | Cron expression or `@every {duration}` |
-| `scheduler.health_probe.enabled` | `true` | Run the health probe task |
-| `scheduler.health_probe.schedule` | `"@every 30s"` | Cron expression or `@every {duration}` |
-| `scheduler.i2p_health.enabled` | `true` | Run the i2p health task |
-| `scheduler.i2p_health.schedule` | `"@every 10m"` | Cron expression or `@every {duration}` |
-| `scheduler.disk_check.enabled` | `true` | Run the disk check task |
-| `scheduler.database_check.enabled` | `true` | Run the database check task |
+| `scheduler.timezone` | `America/New_York` | IANA timezone for cron tasks |
+| `scheduler.geoip_update.enabled` | `true` | Run scheduled GeoIP database refreshes |
+| `scheduler.geoip_update.schedule` | Random weekly Sunday time, 03:00–05:59 | Cron schedule for GeoIP database refreshes |
+| `scheduler.blocklist_update.enabled` | `true` | Run scheduled blocklist refreshes |
+| `scheduler.blocklist_update.schedule` | Random daily time, 03:00–05:59 | Cron schedule for blocklist refreshes |
+| `scheduler.cve_update.enabled` | `true` | Run scheduled vulnerability database refreshes |
+| `scheduler.cve_update.schedule` | Random daily time, 03:00–05:59 | Cron schedule for vulnerability database refreshes |
+| `scheduler.update_check.enabled` | `true` | Run scheduled release checks |
+| `scheduler.update_check.schedule` | Random daily time, 03:00–05:59 | Cron schedule for release checks |
+| `scheduler.public_ip_refresh.enabled` | `true` | Run public address refresh at startup and every 12 hours |
+| `scheduler.backup_daily.enabled` | `true` | Run the daily full and incremental backup task |
+| `scheduler.backup_daily.schedule` | `0 2 * * *` | Cron schedule for daily backups |
+| `scheduler.backup_hourly.enabled` | `false` | Run hourly incremental backups |
+| `scheduler.backup_hourly.schedule` | `@hourly` | Schedule for hourly incremental backups |
 
 #### `maintenance.*`: Maintenance
 
@@ -1651,8 +1600,6 @@ text. It uses the same rotation and retention settings as the other log files.
 | `maintenance.self_healing.max_attempts` | `0` | Attempts before giving up; 0 = unlimited |
 | `maintenance.cleanup.disk_threshold` | `90` | Start cleanup above this used-disk percent |
 | `maintenance.cleanup.log_retention_days` | `7` | Days of logs kept by cleanup |
-| `maintenance.notify.on_enter` | `true` | Notify when maintenance mode starts |
-| `maintenance.notify.on_exit` | `true` | Notify when maintenance mode ends |
 
 #### `backup.*`: Backup
 
@@ -1661,11 +1608,11 @@ text. It uses the same rotation and retention settings as the other log files.
 | `backup.dir` | `{backup_dir}` | Backup directory (`--backup`, then `BACKUP_DIR`, then this key) |
 | `backup.encryption.password` | `""` | Backup password (secret, kept in `secrets.yml`); when set, backups are encrypted with it |
 | `backup.encryption.enabled` | `true` | `true` exactly when a backup password is set (derived, read-only) |
-| `backup.retention.max_backups` | `1` | Most backups kept (1-365) |
-| `backup.retention.keep_weekly` | `0` | Weekly backups kept (0-52) |
-| `backup.retention.keep_monthly` | `0` | Monthly backups kept (0-12) |
-| `backup.retention.keep_yearly` | `0` | Yearly backups kept (0-10) |
-| `backup.retention.max_total_size` | `"10%"` | Hard cap on the total size of all backups |
+| `backup.retention.daily` | `1` | Daily full backups kept (1-365) |
+| `backup.retention.weekly` | `0` | Weekly backups kept (0-52) |
+| `backup.retention.monthly` | `0` | Monthly backups kept (0-12) |
+| `backup.retention.yearly` | `0` | Yearly backups kept (0-10) |
+| `backup.retention.max_size` | `"10%"` | Total backup size target; excess unprotected archives are pruned |
 
 #### `cli.*`: CLI distribution
 
@@ -1883,32 +1830,32 @@ empty an explicit meaning. These are the current keys whose definitions do so:
 | Key | Default | Empty-value behavior |
 |-----|---------|----------------------|
 | `server.port` | `{random}` | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it |
-| `server.baseurl` | `/` | Path prefix when served below a sub-path; empty or `/` serves from the root |
-| `server.token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
+| `server.base_path` | `/` | Path prefix when served below a sub-path; empty or `/` serves from the root |
+| `server.operator_token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
 | `db.driver` | `sqlite` | `sqlite`, `libsql`, `postgres`, `mysql`/`mariadb`, or `mssql`; empty keeps the SQLite default |
 | `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment. A libSQL URL's `authToken`, `auth_token`, `jwt`, or `token` query value moves to `db.token` in `secrets.yml`; all libSQL URL query parameters are removed |
 | `db.host` | `localhost` | Remote database host or supported Unix socket, used when `db.url` is empty |
 | `db.port` | `""` | Driver default port when empty: PostgreSQL 5432, MySQL/MariaDB 3306, MSSQL 1433 |
 | `db.name` | `ipgaze` | Remote database name |
-| `db.username` | `ipgaze` | Remote database user |
+| `db.user` | `ipgaze` | Remote database user |
 | `db.password` | `""` | Remote database password (secret, kept in `secrets.yml`) |
-| `db.sslmode` | `""` | `disable`, `prefer`, `require`, `verify-ca`, or `verify-full`; empty follows connection-string TLS options |
-| `db.ssl_ca` | `""` | Private CA certificate path under `{config_dir}/ssl/` |
-| `db.ssl_cert` | `""` | Client certificate path under `{config_dir}/ssl/` for mutual TLS |
-| `db.ssl_key` | `""` | Client private key path under `{config_dir}/ssl/` for mutual TLS |
-| `log.level` | `""` | `debug`, `info`, `warn` or `error`; empty follows the mode |
-| `log.syslog.address` | `""` | Syslog target `host:port` or Unix socket path; empty = no syslog |
-| `log.audit.group` | `""` | System mode: an existing group that may read the audit log; empty = none |
-| `metrics.loki.url` | `""` | Full Loki push URL ending in `/loki/api/v1/push`; empty = no Loki forwarding |
+| `db.tls.mode` | `""` | `disable`, `prefer`, `require`, `verify-ca`, or `verify-full`; empty follows connection-string TLS options |
+| `db.tls.ca` | `""` | Private CA certificate path under `{config_dir}/ssl/` |
+| `db.tls.cert` | `""` | Client certificate path under `{config_dir}/ssl/` for mutual TLS |
+| `db.tls.key` | `""` | Client private key path under `{config_dir}/ssl/` for mutual TLS |
+| `logging.level` | `""` | `debug`, `info`, `warn` or `error`; empty follows the mode |
+| `logging.syslog.address` | `""` | Syslog target `host:port` or Unix socket path; empty = no syslog |
+| `logging.audit_log.group` | `""` | System mode: an existing group that may read the audit log; empty = none |
+| `metric.loki.url` | `""` | Full Loki push URL ending in `/loki/api/v1/push`; empty = no Loki forwarding |
 | `ssl.key` | `""` | Manual private-key path (PEM); empty means the key is in the `ssl.cert` file; a key without `ssl.cert` is ignored with ONE warning; a pair that cannot be loaded is ONE warning and auto-detection applies ("Startup Never Fails") |
 | `ssl.letsencrypt.email` | `""` | ACME account e-mail; empty uses `contact.admin.email` |
 | `web.cors` | `"*"` | `*` (default: origin resolution continues), `fqdn`, `remote`, an origin list or a mix; empty = no CORS |
 | `web.ui.accent` | `""` | Brand color `#RRGGBB`; empty = built-in |
 | `web.security.policy` | `""` | Disclosure policy page body (Markdown); empty uses the built-in safe-harbor text |
 | `security.encryption_key` | `""` | Base64 key (32 bytes) for data at rest; empty = generated at first run (secret) |
-| `notify.email.smtp_host` | `""` | SMTP host; empty autodetects a local server |
-| `notify.email.from_name` | `""` | Sender name; empty = the application title |
-| `notify.email.from_email` | `""` | Sender address; empty = `no-reply@{fqdn}` |
+| `notify.email.smtp.host` | `""` | SMTP host; empty autodetects a local server |
+| `notify.email.from.name` | `""` | Sender name; empty = the application title |
+| `notify.email.from.address` | `""` | Sender address; empty = `no-reply@{fqdn}` |
 | `notify.email.reply_to` | `""` | Reply-To address of outgoing e-mail; empty = none |
 | `contact.admin.email` | `"webmaster@{fqdn}"` | Server-internal recipient (RFC 2142 role mailbox, never public); empty is the same as unset. |
 | `contact.general.email` | `""` | General contact e-mail; empty = none |
@@ -1919,7 +1866,9 @@ empty an explicit meaning. These are the current keys whose definitions do so:
 
 ### TLS and Let's Encrypt
 
-Set `ssl.enabled: true` to serve HTTPS on the configured single port.
+`ssl.enabled` defaults to `auto`: HTTPS starts on a single port when a
+matching valid certificate is available or Let's Encrypt is enabled. Set it
+to `true` to force HTTPS, or `false` to keep a single listener on HTTP.
 For dual ports, the first port serves HTTP and the second serves HTTPS; a
 single port of `443` serves HTTPS only even when SSL is disabled. `ssl.cert`
 and `ssl.key` are an optional manual certificate/key pair; configure
@@ -1940,9 +1889,9 @@ To request and renew certificates automatically, set
 `ssl.letsencrypt.enabled: true` and configure the contact `email`.
 Challenges include `http-01` (default), `tls-alpn-01`, and `dns-01`; staging
 can be enabled while testing. DNS-01 accepts every provider supported by lego
-v5: set `ssl.letsencrypt.dns_provider` to its lowercase provider
+v5: set `ssl.letsencrypt.dns.provider` to its lowercase provider
 identifier and put that provider's lego environment variable names and values
-in the flat `ssl.letsencrypt.dns_credentials` map. The credential map
+in the flat `ssl.letsencrypt.dns.credentials` map. The credential map
 is encrypted at rest with `security.encryption_key` and validated on
 startup and before certificate requests. Values are never logged or returned
 by the API.

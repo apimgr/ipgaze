@@ -91,8 +91,11 @@ func parseKeep(s string) keepPolicy {
 	switch s {
 	case "", "none":
 		return keepPolicy{mode: "none"}
-	case "forever", "always":
+	case "forever":
 		return keepPolicy{mode: "forever"}
+	}
+	if strings.HasSuffix(s, "mo") {
+		return parseKeepDuration(strings.TrimSuffix(s, "mo"), 30*24*time.Hour)
 	}
 	unit := s[len(s)-1]
 	if unit >= '0' && unit <= '9' {
@@ -105,25 +108,31 @@ func parseKeep(s string) keepPolicy {
 		}
 		return keepPolicy{mode: "count", count: n}
 	}
-	n, err := strconv.Atoi(s[:len(s)-1])
+	switch unit {
+	case 'd':
+		return parseKeepDuration(s[:len(s)-1], 24*time.Hour)
+	case 'w':
+		return parseKeepDuration(s[:len(s)-1], 7*24*time.Hour)
+	case 'm':
+		return parseKeepDuration(s[:len(s)-1], time.Minute)
+	case 'y':
+		return parseKeepDuration(s[:len(s)-1], 365*24*time.Hour)
+	}
+	return keepPolicy{mode: "none"}
+}
+
+func parseKeepDuration(value string, unit time.Duration) keepPolicy {
+	n, err := strconv.Atoi(value)
 	if err != nil || n <= 0 {
 		return keepPolicy{mode: "none"}
 	}
-	day := 24 * time.Hour
-	switch unit {
-	case 'd':
-		return keepPolicy{mode: "age", age: time.Duration(n) * day}
-	case 'w':
-		return keepPolicy{mode: "age", age: time.Duration(n) * 7 * day}
-	case 'm':
-		return keepPolicy{mode: "age", age: time.Duration(n) * 30 * day}
-	}
-	return keepPolicy{mode: "none"}
+	return keepPolicy{mode: "age", age: time.Duration(n) * unit}
 }
 
 // periodKey returns a string that changes exactly when the rotation period
 // rolls over. An empty period yields an empty key, which never changes.
 func periodKey(period string, t time.Time) string {
+	t = t.UTC()
 	switch period {
 	case "daily":
 		return t.Format("2006-01-02")
@@ -138,21 +147,55 @@ func periodKey(period string, t time.Time) string {
 	return ""
 }
 
-// archiveName builds the rotated file name for filename at time t:
-// "access.log" rotated on 2026-01-02 03:04:05 becomes
-// "access-20260102-030405.log".
-func archiveName(filename string, t time.Time) string {
-	ext := filepath.Ext(filename)
-	base := strings.TrimSuffix(filename, ext)
-	return base + "-" + t.Format("20060102-150405") + ext
+// archiveName builds the rotated file name for filename at the UTC rotation date.
+func archiveName(filename string, t time.Time, archiveDir string) (string, error) {
+	filename = filepath.Base(filename)
+	base := filename + "." + t.UTC().Format("2006-01-02")
+	candidate := base
+	for suffix := 1; ; suffix++ {
+		_, plainErr := os.Lstat(filepath.Join(archiveDir, candidate))
+		_, gzipErr := os.Lstat(filepath.Join(archiveDir, candidate+".gz"))
+		if plainErr != nil && !os.IsNotExist(plainErr) {
+			return "", plainErr
+		}
+		if gzipErr != nil && !os.IsNotExist(gzipErr) {
+			return "", gzipErr
+		}
+		if os.IsNotExist(plainErr) && os.IsNotExist(gzipErr) {
+			return candidate, nil
+		}
+		candidate = fmt.Sprintf("%s.%d", base, suffix)
+	}
 }
 
 // archivePrefixSuffix returns the prefix and suffix that identify a rotated
 // archive of filename, so pruning never touches an unrelated file.
 func archivePrefixSuffix(filename string) (string, string) {
-	ext := filepath.Ext(filename)
-	base := strings.TrimSuffix(filename, ext)
-	return base + "-", ext
+	return filepath.Base(filename) + ".", ""
+}
+
+func isArchiveName(filename, name string) bool {
+	filename = filepath.Base(filename)
+	prefix := filename + "."
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	dateAndSuffix := strings.TrimPrefix(name, prefix)
+	dateAndSuffix = strings.TrimSuffix(dateAndSuffix, ".gz")
+	if len(dateAndSuffix) < len("2006-01-02") {
+		return false
+	}
+	if _, err := time.Parse("2006-01-02", dateAndSuffix[:len("2006-01-02")]); err != nil {
+		return false
+	}
+	if len(dateAndSuffix) == len("2006-01-02") {
+		return true
+	}
+	if dateAndSuffix[len("2006-01-02")] != '.' {
+		return false
+	}
+	_, err := strconv.Atoi(dateAndSuffix[len("2006-01-02")+1:])
+	return err == nil
 }
 
 // needsRotateLocked reports whether the next write of n bytes must be preceded
@@ -182,7 +225,34 @@ func (w *writer) rotateLocked(now time.Time) error {
 	if err := rejectSymlinkLogPath(path); err != nil {
 		return err
 	}
-	archive := filepath.Join(w.dir, archiveName(w.filename, now))
+	archiveDir := w.archiveDir
+	if archiveDir == "" {
+		archiveDir = filepath.Join(w.dir, "old")
+	}
+	if info, err := os.Lstat(archiveDir); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("refusing unsafe log archive directory %s", archiveDir)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect log archive directory: %w", err)
+	}
+	if err := os.MkdirAll(archiveDir, 0o750); err != nil {
+		return fmt.Errorf("create log archive directory: %w", err)
+	}
+	archiveDirMode := os.FileMode(0o750)
+	if w.fileMode&0o040 == 0 {
+		archiveDirMode = 0o700
+	} else if filepath.Base(archiveDir) == "audit" {
+		archiveDirMode = 0o2750
+	}
+	if err := os.Chmod(archiveDir, archiveDirMode); err != nil {
+		return fmt.Errorf("secure log archive directory: %w", err)
+	}
+	name, err := archiveName(w.filename, now, archiveDir)
+	if err != nil {
+		return fmt.Errorf("choose log archive name: %w", err)
+	}
+	archive := filepath.Join(archiveDir, name)
 	if err := w.file.Close(); err != nil {
 		return err
 	}
@@ -238,8 +308,15 @@ func (w *writer) pruneLocked(now time.Time) error {
 	if w.keep.mode == "forever" || w.dir == "" || w.filename == "" {
 		return nil
 	}
-	prefix, suffix := archivePrefixSuffix(w.filename)
-	entries, err := os.ReadDir(w.dir)
+	archiveDir := w.archiveDir
+	if archiveDir == "" {
+		archiveDir = filepath.Join(w.dir, "old")
+	}
+	prefix, _ := archivePrefixSuffix(w.filename)
+	entries, err := os.ReadDir(archiveDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -249,21 +326,24 @@ func (w *writer) pruneLocked(now time.Time) error {
 			continue
 		}
 		name := e.Name()
-		if !strings.HasPrefix(name, prefix) {
-			continue
-		}
-		if !strings.HasSuffix(name, suffix) && !strings.HasSuffix(name, suffix+".gz") {
+		if !strings.HasPrefix(name, prefix) || !isArchiveName(w.filename, name) {
 			continue
 		}
 		archives = append(archives, name)
 	}
-	// Archive names embed a sortable timestamp, so descending lexical order is
-	// newest-first without stat'ing every file.
-	sort.Sort(sort.Reverse(sort.StringSlice(archives)))
+	// Date and numeric same-day suffix ordering put the newest archives first.
+	sort.Slice(archives, func(i, j int) bool {
+		dateI, suffixI := archiveSortKey(w.filename, archives[i])
+		dateJ, suffixJ := archiveSortKey(w.filename, archives[j])
+		if dateI != dateJ {
+			return dateI > dateJ
+		}
+		return suffixI > suffixJ
+	})
 
 	var firstErr error
 	remove := func(name string) {
-		if err := os.Remove(filepath.Join(w.dir, name)); err != nil && firstErr == nil {
+		if err := os.Remove(filepath.Join(archiveDir, name)); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -277,7 +357,7 @@ func (w *writer) pruneLocked(now time.Time) error {
 	case "age":
 		cutoff := now.Add(-w.keep.age)
 		for _, name := range archives {
-			info, err := os.Stat(filepath.Join(w.dir, name))
+			info, err := os.Stat(filepath.Join(archiveDir, name))
 			if err != nil {
 				continue
 			}
@@ -291,6 +371,17 @@ func (w *writer) pruneLocked(now time.Time) error {
 		}
 	}
 	return firstErr
+}
+
+func archiveSortKey(filename, name string) (string, int) {
+	filename = filepath.Base(filename)
+	name = strings.TrimSuffix(name, ".gz")
+	value := strings.TrimPrefix(name, filename+".")
+	if len(value) <= len("2006-01-02") {
+		return value, 0
+	}
+	ordinal, _ := strconv.Atoi(strings.TrimPrefix(value[len("2006-01-02"):], "."))
+	return value[:len("2006-01-02")], ordinal
 }
 
 // rotateIfDue rotates the writer when its time period has rolled over or its

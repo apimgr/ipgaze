@@ -600,6 +600,49 @@ func SaveCLIConfigToFile(cfg *CLIConfig, path string) error {
 	return nil
 }
 
+// PersistIssuedOwnerToken saves a newly issued owner token only when the
+// active configuration has no token. On write failure the in-memory config
+// remains unchanged so the caller can still display the one-time value.
+func PersistIssuedOwnerToken(cfg *CLIConfig, path, token string) (bool, error) {
+	if cfg == nil || token == "" || cfg.Auth.Token != "" {
+		return false, nil
+	}
+	cfg.Auth.Token = token
+	if err := SaveCLIConfigToFile(cfg, path); err != nil {
+		cfg.Auth.Token = ""
+		return false, err
+	}
+	return true, nil
+}
+
+// PersistRotatedOwnerToken replaces the configured token only when it still
+// matches the credential that authorized the rotation.
+func PersistRotatedOwnerToken(cfg *CLIConfig, path, previous, next string) (bool, error) {
+	if cfg == nil || previous == "" || next == "" || cfg.Auth.Token != previous {
+		return false, nil
+	}
+	cfg.Auth.Token = next
+	if err := SaveCLIConfigToFile(cfg, path); err != nil {
+		cfg.Auth.Token = previous
+		return false, err
+	}
+	return true, nil
+}
+
+// ClearRevokedOwnerToken removes the configured credential only when it is
+// still the token that authorized revocation.
+func ClearRevokedOwnerToken(cfg *CLIConfig, path, revoked string) (bool, error) {
+	if cfg == nil || revoked == "" || cfg.Auth.Token != revoked {
+		return false, nil
+	}
+	cfg.Auth.Token = ""
+	if err := SaveCLIConfigToFile(cfg, path); err != nil {
+		cfg.Auth.Token = revoked
+		return false, err
+	}
+	return true, nil
+}
+
 type configPathReadOnlyError struct{ path string }
 
 func (e *configPathReadOnlyError) Error() string {

@@ -19,12 +19,13 @@ curl -q -LSsf -o "$DEPLOY_DIR/docker-compose.yml" \
 
 # Start service
 cd "$DEPLOY_DIR"
-# Set an unused 64xxx host port here when the default 64580 is occupied.
+# Compose selects an unused host port in the 64xxx range.
+# Set IPGAZE_HOST_PORT to an unused 64xxx port to choose it explicitly.
 # export IPGAZE_HOST_PORT=64231
 docker compose up -d
 
-# Test (the published port is bound to the Docker bridge)
-curl -q -LSsf http://172.17.0.1:64580/
+# Show the selected address; the published port is bound to the Docker bridge.
+docker compose port ipgaze 80
 ```
 
 ipgaze creates and owns everything under `/config` and `/data` itself on
@@ -32,15 +33,10 @@ first run — no manual directory creation or permission fixing needed.
 
 ### Docker Run
 
-```bash
-docker run -d \
-  --name ipgaze \
-  -p 172.17.0.1:64580:80 \
-  -v ipgaze-config:/config \
-  -v ipgaze-data:/data \
-  --restart unless-stopped \
-  ghcr.io/apimgr/ipgaze:latest
-```
+Use the production Compose workflow above for the required free 64xxx host
+port selection and Docker bridge binding. The standalone image listens on
+container port `80`; a direct `docker run` deployment needs an explicitly
+selected unused host port.
 
 ## Binary Installation
 
@@ -114,7 +110,10 @@ The service command detects the active service manager and installs, enables,
 and starts ipgaze. On Linux, systemd, OpenRC, runit, SysVinit, and s6
 are supported; macOS uses launchd, and BSD uses rc.d. Run with `sudo` to
 install a system service. Without elevation, Linux systemd and macOS launchd
-install a service for the current user:
+install a service for the current user, and Windows creates a Task Scheduler
+task for the current user's logon. Linux OpenRC, runit, s6, and SysVinit, and
+BSD rc.d do not provide a per-user service; the command prints manual-start
+guidance and exits successfully:
 
 !!! warning "Operator action"
 
@@ -129,7 +128,7 @@ as its dedicated service account.
 sudo ipgaze --service --install
 sudo ipgaze --service --help
 
-# Per-user service (Linux systemd or macOS launchd)
+# Per-user service (Linux systemd, macOS launchd, or Windows Task Scheduler)
 ipgaze --service --install
 ipgaze --service --help
 ```

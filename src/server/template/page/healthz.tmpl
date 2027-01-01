@@ -1,7 +1,7 @@
 {{template "base" .}}
 {{define "title"}}{{.ProjectName}} - {{t .Lang "healthz.page_title"}}{{end}}
 {{define "extra_head"}}{{end}}
-{{define "page_scripts"}}<script src="{{ asset "/static/js/pages/healthz.js" }}" defer></script>{{end}}
+{{define "page_scripts"}}{{end}}
 
 {{define "content"}}
 <header class="page-header">
@@ -142,8 +142,8 @@
 </div>
 
 <div class="text-muted">
-  <p>{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></p>
-  <p class="auto-refresh" id="healthz-auto-refresh" data-auto-refresh-template="{{t .Lang "health.auto_refresh"}}" data-auto-refresh-seconds="30" hidden>{{tf .Lang "health.auto_refresh" "seconds" "30"}}</p>
+  <p>{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time> · <a href="{{.CurrentURL}}">{{t .Lang "common.refresh"}}</a></p>
+  <p class="auto-refresh" id="healthz-auto-refresh" data-auto-refresh-template="{{t .Lang "health.auto_refresh"}}" data-auto-refresh-seconds="30" hidden><span id="countdown">30</span><button type="button" class="btn btn-secondary btn-sm" id="healthz-refresh-toggle" aria-pressed="false" data-pause-label="{{t .Lang "health.pause_refresh"}}" data-resume-label="{{t .Lang "health.resume_refresh"}}">{{t .Lang "health.pause_refresh"}}</button></p>
 </div>
 
 {{end}}

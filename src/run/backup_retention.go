@@ -256,7 +256,7 @@ func preserveExistingDailyFull(dailyPath string, snapshotAt time.Time) error {
 }
 
 // isFalseyRetentionValue implements AI.md PART 21's "falsey values" table for
-// disabling max_total_size: 0, false, no, none, disable, disabled, off.
+// disabling max_size: 0, false, no, none, disable, disabled, off.
 func isFalseyRetentionValue(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "0", "false", "no", "none", "disable", "disabled", "off", "":
@@ -313,7 +313,7 @@ func backupDirSize(dir string) (int64, error) {
 	return total, err
 }
 
-// parseBackupSizeCap resolves retention.max_total_size ("10%", "50G", "0", …)
+// parseBackupSizeCap resolves retention.max_size ("10%", "50G", "0", …)
 // to an absolute byte cap. ok=false means the cap is disabled.
 func parseBackupSizeCap(spec, backupDir string) (capBytes int64, ok bool, err error) {
 	if isFalseyRetentionValue(spec) {
@@ -323,7 +323,7 @@ func parseBackupSizeCap(spec, backupDir string) (capBytes int64, ok bool, err er
 	if strings.HasSuffix(trimmed, "%") {
 		pct, perr := strconv.ParseFloat(strings.TrimSuffix(trimmed, "%"), 64)
 		if perr != nil || pct <= 0 {
-			return 0, false, fmt.Errorf("invalid max_total_size percentage %q", spec)
+			return 0, false, fmt.Errorf("invalid max_size percentage %q", spec)
 		}
 		capacity, dsErr := diskVolumeCapacity(backupDir)
 		if dsErr != nil {
@@ -371,24 +371,24 @@ func retainedBackupFulls(fulls []backupFileInfo, retention config.BackupRetentio
 				date = full.mod.UTC()
 			}
 			switch {
-			case retention.KeepYearly > 0 && date.Month() == time.January && date.Day() == 1:
+			case retention.Yearly > 0 && date.Month() == time.January && date.Day() == 1:
 				category = "yearly"
-			case retention.KeepMonthly > 0 && date.Day() == 1:
+			case retention.Monthly > 0 && date.Day() == 1:
 				category = "monthly"
-			case retention.KeepWeekly > 0 && date.Weekday() == time.Sunday:
+			case retention.Weekly > 0 && date.Weekday() == time.Sunday:
 				category = "weekly"
 			}
 		}
 		var count, limit *int
 		switch category {
 		case "yearly":
-			count, limit = &yearly, &retention.KeepYearly
+			count, limit = &yearly, &retention.Yearly
 		case "monthly":
-			count, limit = &monthly, &retention.KeepMonthly
+			count, limit = &monthly, &retention.Monthly
 		case "weekly":
-			count, limit = &weekly, &retention.KeepWeekly
+			count, limit = &weekly, &retention.Weekly
 		default:
-			count, limit = &daily, &retention.MaxBackups
+			count, limit = &daily, &retention.Daily
 		}
 		if *count < *limit {
 			keep[full.path] = true
@@ -399,7 +399,7 @@ func retainedBackupFulls(fulls []backupFileInfo, retention config.BackupRetentio
 }
 
 // applyBackupRetention enforces AI.md PART 21's backup retention policy
-// (max_backups, keep_weekly, keep_monthly, keep_yearly, max_total_size) on
+// (daily, weekly, monthly, yearly, max_size) on
 // the timestamped full backups in backupDir. Only called after a successful
 // backup creation + verification (PART 21 Backup Creation Flow step 7).
 func applyBackupRetention(backupDir string, retention config.BackupRetentionConfig, logMgr *applog.Manager, backupPasswords ...string) {
@@ -421,12 +421,12 @@ func applyBackupRetention(backupDir string, retention config.BackupRetentionConf
 		return
 	}
 
-	maxBackups := retention.MaxBackups
-	if maxBackups < 1 {
-		maxBackups = 1
+	dailyLimit := retention.Daily
+	if dailyLimit < 1 {
+		dailyLimit = 1
 	}
 
-	retention.MaxBackups = maxBackups
+	retention.Daily = dailyLimit
 	keep := retainedBackupFulls(fulls, retention)
 
 	baseReferences, referencesOK := backupIncrementalBaseReferences(backupDir, password)
@@ -454,8 +454,8 @@ func applyBackupRetention(backupDir string, retention config.BackupRetentionConf
 
 	// Hard size cap applies to all backup archives, including the one daily
 	// and one hourly incremental that are excluded from count retention.
-	if cap, ok, capErr := parseBackupSizeCap(retention.MaxTotalSize, backupDir); capErr != nil {
-		log.Printf("backup retention: max_total_size: %v", capErr)
+	if cap, ok, capErr := parseBackupSizeCap(retention.MaxSize, backupDir); capErr != nil {
+		log.Printf("backup retention: max_size: %v", capErr)
 	} else if ok {
 		remaining, lerr := listAllBackupFiles(backupDir)
 		if lerr == nil {
@@ -606,7 +606,7 @@ func backupDiskSpaceExceededWithUsage(backupDir string, thresholdPercent int, lo
 // backup_complete event is enabled. backupFile must exist on disk so its size
 // can be read; failures to stat it are logged but never block the caller.
 func notifyBackupComplete(cfg *config.AppConfig, emailMgr *email.EmailManager, projectName, backupFile string) {
-	if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.BackupComplete {
+	if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.Has("backup_complete") {
 		return
 	}
 	size := ""
@@ -615,7 +615,7 @@ func notifyBackupComplete(cfg *config.AppConfig, emailMgr *email.EmailManager, p
 	}
 	sendOperatorEmail(cfg, emailMgr, "backup_complete", map[string]string{
 		"app_name": projectName,
-		"app_url":  cfg.Server.BaseURL,
+		"app_url":  cfg.Server.BasePath,
 		"filename": filepath.Base(backupFile),
 		"size":     size,
 		"time":     time.Now().Format(time.RFC3339),
@@ -627,12 +627,12 @@ func notifyBackupComplete(cfg *config.AppConfig, emailMgr *email.EmailManager, p
 // dispatched so the caller can suppress the scheduler_error email for the
 // same execution, per AI.md PART 17's operator notification table.
 func notifyBackupFailed(cfg *config.AppConfig, emailMgr *email.EmailManager, projectName string, backupErr error) bool {
-	if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.BackupFailed {
+	if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.Has("backup_failed") {
 		return false
 	}
 	return sendOperatorEmail(cfg, emailMgr, "backup_failed", map[string]string{
 		"app_name": projectName,
-		"app_url":  cfg.Server.BaseURL,
+		"app_url":  cfg.Server.BasePath,
 		"error":    backupErr.Error(),
 		"time":     time.Now().Format(time.RFC3339),
 	})

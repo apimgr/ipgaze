@@ -372,6 +372,7 @@ This software includes the following third-party libraries:
 | github.com/gogpu/gg | v0.52.6 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/gogpu/gogpu | v0.54.1 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/gogpu/ui | v0.1.55 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
+| github.com/rajveermalviya/go-wayland/wayland | v0.0.0-20230130181619-0ad78d1310b2 | BSD-2-Clause | Copyright 2021 go-wayland authors |
 | github.com/golang-jwt/jwt/v4 | v4.5.2 | MIT | Copyright (c) 2012 Dave Grijalva; Copyright (c) 2021 golang-jwt maintainers |
 | github.com/golang-jwt/jwt/v5 | v5.3.1 | MIT | Copyright (c) 2012 Dave Grijalva; Copyright (c) 2021 golang-jwt maintainers |
 | github.com/golang-sql/civil | v0.0.0-20220223132316-b832511892a9 | Apache-2.0 | Copyright 2016 Google LLC |
@@ -502,6 +503,7 @@ This software includes the following third-party libraries:
 | github.com/vinyldns/go-vinyldns | v0.9.18 | Apache-2.0 | Copyright 2018-2026 Comcast Cable Communications Management, LLC |
 | github.com/volcengine/volc-sdk-golang | v1.0.258 | Apache-2.0 | Copyright 2023 Beijing Volcano Engine Technology Ltd. |
 | github.com/vultr/govultr/v3 | v3.33.2 | MIT | Copyright (c) 2019 Vultr |
+| github.com/jezek/xgb | v1.3.1 | BSD-3-Clause | Copyright (c) 2009 The XGB Authors. All rights reserved. |
 | github.com/xo/terminfo | v1.0.0 | MIT | Copyright (c) 2016 Anmol Sethi |
 | github.com/yandex-cloud/go-genproto | v0.133.0 | MIT | Copyright (c) 2018 YANDEX LLC |
 | github.com/yandex-cloud/go-sdk/services/dns | v0.0.106 | MIT | Copyright (c) 2018 YANDEX LLC |
@@ -568,6 +570,11 @@ permission.
 **github.com/ProtonMail/go-crypto v1.5.2**
 Copyright (c) 2009 The Go Authors. All rights reserved. Fork maintained by Proton AG.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
+
+**github.com/jezek/xgb v1.3.1**
+Copyright (c) 2009 The XGB Authors. All rights reserved.
+The upstream notice includes a Google patent grant in addition to BSD-3-Clause terms.
+Full license: https://raw.githubusercontent.com/jezek/xgb/v1.3.1/LICENSE
 
 **github.com/google/uuid v1.6.0**
 Copyright (c) 2009 Google Inc. All rights reserved.

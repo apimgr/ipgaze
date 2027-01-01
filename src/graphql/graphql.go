@@ -11,9 +11,9 @@ import (
 	"strings"
 
 	gql "github.com/graphql-go/graphql"
+	"github.com/graphql-go/graphql/gqlerrors"
 	"github.com/graphql-go/graphql/language/ast"
 	"github.com/graphql-go/graphql/language/parser"
-	"github.com/graphql-go/graphql/gqlerrors"
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/privacysignal"
@@ -44,10 +44,10 @@ type GraphQLHandlerConfig struct {
 	CheckPort func(ip net.IP, port uint64) (bool, error)
 	// Health returns the same model.HealthResponse the REST health endpoints
 	// render, keeping the GraphQL health query functionally equivalent to REST.
-	Health      func() model.HealthResponse
+	Health           func() model.HealthResponse
 	HealthForRequest func(r *http.Request) model.HealthResponse
-	AuthCheck   func(r *http.Request) (string, error)
-	ContactForm func(r *http.Request) (map[string]interface{}, error)
+	AuthCheck        func(r *http.Request) (string, error)
+	ContactForm      func(r *http.Request) (map[string]interface{}, error)
 	// RegisteredRoutes supplies the handler-bearing route snapshot mounted by
 	// the server so GraphQL fields match the active API registry.
 	RegisteredRoutes func() []swagger.Route
@@ -64,11 +64,11 @@ func Handler(cfg GraphQLHandlerConfig) http.HandlerFunc {
 
 	// Wire resolver dependencies from cfg — see Deps in resolvers.go.
 	resolverDeps = Deps{
-		ClientIP:     cfg.ClientIP,
-		LookupIP:     cfg.LookupIP,
-		FilterLookup: cfg.FilterLookup,
-		CheckPort:    cfg.CheckPort,
-		Health:       cfg.Health,
+		ClientIP:         cfg.ClientIP,
+		LookupIP:         cfg.LookupIP,
+		FilterLookup:     cfg.FilterLookup,
+		CheckPort:        cfg.CheckPort,
+		Health:           cfg.Health,
 		HealthForRequest: cfg.HealthForRequest,
 	}
 

@@ -59,7 +59,7 @@ func TestAnalyticsTrackingConsentAndPolicy(t *testing.T) {
 			}
 			if tt.gpc != "" {
 				r.Header.Set("Sec-GPC", tt.gpc)
-				if signal := privacysignal.Detect(r, h.Config.Web.Headers.HonorSecGPC, h.Config.Web.Headers.HonorDNT); signal != "" {
+				if signal := privacysignal.DetectPrivacySignal(r, h.Config.Web.Headers.HonorSecGPC, h.Config.Web.Headers.HonorDNT); signal != "" {
 					r = privacysignal.WithSignal(r, signal)
 				}
 			}

@@ -58,7 +58,10 @@ func TestIsOwnOriginUsesHTTPSForSingle443AndSSLEnabledPorts(t *testing.T) {
 	} {
 		cfg := config.DefaultConfig()
 		cfg.Server.Port = test.port
-		cfg.Server.SSL.Enabled = test.ssl
+		cfg.Server.SSL.Enabled = config.SSLModeFalse
+		if test.ssl {
+			cfg.Server.SSL.Enabled = config.SSLModeTrue
+		}
 		resolver := NewTrustResolver(config.TrustedProxiesConfig{}, "")
 		resolver.SetURLConfig(cfg)
 		origin, err := url.Parse(test.want)
@@ -113,7 +116,7 @@ func TestBuildStartupURLUsesConfiguredURLSettings(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = "development"
 	cfg.Server.Port = "8080,8443"
-	cfg.Server.BaseURL = "/mounted/"
+	cfg.Server.BasePath = "/mounted/"
 	resolver := NewURLResolver(cfg)
 
 	got, ok := resolver.BuildStartupURL("/status")
@@ -145,8 +148,8 @@ func TestURLResolverLearnsWildcardWithinConfiguredWindow(t *testing.T) {
 
 func TestURLResolverHostAllowedWithoutDomainRequiresOwnIdentity(t *testing.T) {
 	t.Setenv("DOMAIN", "")
-	config := config.DefaultConfig()
-	resolver := NewURLResolver(config)
+	serverConfig := config.DefaultConfig()
+	resolver := NewURLResolver(serverConfig)
 	hostname, err := os.Hostname()
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +230,7 @@ func TestBuildStartupURLUsesConfiguredHTTPSListenerPort(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = "development"
 	cfg.Server.Port = "8080"
-	cfg.Server.SSL.Enabled = true
+	cfg.Server.SSL.Enabled = config.SSLModeTrue
 	resolver := NewURLResolver(cfg)
 
 	got, ok := resolver.BuildStartupURL("")

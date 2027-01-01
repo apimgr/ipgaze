@@ -190,7 +190,7 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.api_mcp.description":            "Authenticated JSON-RPC 2.0 endpoint for Model Context Protocol clients.",
 	"swagger.paths.mcp_root_alias.summary":         "Connect to the MCP endpoint (root alias)",
 	"swagger.paths.mcp_root_alias.description":     "Authenticated JSON-RPC 2.0 alias for the versioned Model Context Protocol endpoint.",
-	"swagger.paths.api_swagger.description":        "Returns this OpenAPI 3.0 document as JSON unconditionally, without content negotiation.",
+	"swagger.paths.api_swagger.description":        "Returns this OpenAPI 3.0 document as JSON or plain text according to the Accept header.",
 	"swagger.paths.docs_graphql_get.summary":       "GraphQL explorer",
 	"swagger.paths.docs_graphql_get.description":   "Executes a read-only GraphQL query supplied in the query parameter. Without query, returns 422 with a GraphQL error response.",
 	"swagger.paths.docs_graphql_post.summary":      "Execute a GraphQL query",
@@ -287,7 +287,7 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.v1_preferences_sync_import.summary":     "Import preferences (API v1)",
 	"swagger.paths.v1_preferences_sync_import.description": "Decodes and validates preference values and sets matching cookies.",
 	"swagger.paths.v1_swagger.summary":                     "OpenAPI document (API v1)",
-	"swagger.paths.v1_swagger.description":                 "Returns this OpenAPI 3.0 document as JSON from the versioned API path.",
+	"swagger.paths.v1_swagger.description":                 "Returns this OpenAPI 3.0 document as JSON or plain text according to the Accept header.",
 	"swagger.paths.v1_graphql_get.summary":                 "Execute a GraphQL query (API v1)",
 	"swagger.paths.v1_graphql_post.summary":                "Execute a GraphQL query (API v1)",
 	"swagger.paths.v1_json.summary":                        "Get full IP info as JSON (API v1)",
@@ -336,20 +336,17 @@ type apiErr struct {
 
 type routeDoc = Route
 
-// RouteDefinition remains an alias for callers migrating to Route.
-type RouteDefinition = Route
-
 // APIV1RouteDefinitions returns the versioned API operations from the same
 // catalogue used to generate OpenAPI, MCP tools, and llms.txt.
 
-func APIRouteDefinitions(handlers ...APIHandlers) []RouteDefinition {
+func APIRouteDefinitions(handlers ...APIHandlers) []Route {
 	return APIRouteDefinitionsForLocale("en", handlers...)
 }
 
 // APIRouteDefinitionsForLocale returns public API routes with localized
 // summaries, descriptions, and parameter text for schema consumers.
-func APIRouteDefinitionsForLocale(lang string, handlers ...APIHandlers) []RouteDefinition {
-	var definitions []RouteDefinition
+func APIRouteDefinitionsForLocale(lang string, handlers ...APIHandlers) []Route {
+	var definitions []Route
 	for _, doc := range routeRegistry(lang, handlers...) {
 		if doc.Kind != "api" || doc.Internal {
 			continue
@@ -379,8 +376,8 @@ func LocalizeRouteDefinitions(lang string, routes []Route) []Route {
 	return localized
 }
 
-func APIV1RouteDefinitions(handlers ...APIHandlers) []RouteDefinition {
-	var definitions []RouteDefinition
+func APIV1RouteDefinitions(handlers ...APIHandlers) []Route {
+	var definitions []Route
 	for _, route := range APIRouteDefinitions(handlers...) {
 		if strings.HasPrefix(route.Path, "/api/v1") {
 			definitions = append(definitions, route)
@@ -392,8 +389,8 @@ func APIV1RouteDefinitions(handlers ...APIHandlers) []RouteDefinition {
 // LLMRouteDefinitions returns public API operations, echoip-compatible lookup
 // operations, and the public server pages required by AI.md. It derives each
 // endpoint from the shared route declarations.
-func LLMRouteDefinitions() []RouteDefinition {
-	var definitions []RouteDefinition
+func LLMRouteDefinitions() []Route {
+	var definitions []Route
 	for _, route := range routeRegistry("en") {
 		if route.Internal || !route.Listed {
 			continue
@@ -410,8 +407,8 @@ func LLMRouteDefinitions() []RouteDefinition {
 
 // RuntimeRouteDefinitions returns the handler-bearing route values from the
 // same declarations used to generate OpenAPI.
-func RuntimeRouteDefinitions(handlers ...APIHandlers) []RouteDefinition {
-	var definitions []RouteDefinition
+func RuntimeRouteDefinitions(handlers ...APIHandlers) []Route {
+	var definitions []Route
 	for _, route := range routeRegistry("en", handlers...) {
 		if route.Handler == nil {
 			continue
@@ -698,8 +695,8 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/static/{path}", runtimePath: "/static/*", method: "get", id: "static", tagSlug: "assets", params: []Parameter{param(lang, "path", "path", "asset_path", true, stringSchema())}, okSlug: "asset", content: assetContent(), errs: []apiErr{{"404", "not_found"}}, Handler: h.Static},
 		{path: "/theme.css", method: "get", id: "theme_css", tagSlug: "assets", okSlug: "asset", content: textPlain(""), Handler: h.ThemeCSS, listedSet: true},
 		{path: "/branding/logo", method: "get", id: "branding_logo", tagSlug: "assets", okSlug: "asset", content: assetContent(), Handler: h.BrandingLogo},
-		{path: "/api/v1/cli/binaries/{filename}", method: "get", id: "cli_binary_v1", tagSlug: "assets", params: []Parameter{param(lang, "filename", "path", "filename_path", true, stringSchema())}, okSlug: "binary", content: binaryStream(), errs: []apiErr{{"404", "not_found"}}, Binary: "application/octet-stream", Handler: h.CLIBinary},
-		{path: "/cli/binaries/{filename}", method: "get", id: "cli_binary", tagSlug: "assets", params: []Parameter{param(lang, "filename", "path", "filename_path", true, stringSchema())}, okSlug: "binary", content: binaryStream(), errs: []apiErr{{"404", "not_found"}}, Binary: "application/octet-stream", Handler: h.CLIBinary},
+		{path: "/api/v1/cli/binaries/{filename}", method: "get", id: "cli_binary_v1", tagSlug: "assets", params: []Parameter{param(lang, "filename", "path", "filename_path", true, stringSchema())}, okSlug: "binary", content: binaryStream(), errs: []apiErr{{"404", "not_found"}}, Binary: "application/octet-stream", RequestClass: "download", Handler: h.CLIBinary},
+		{path: "/cli/binaries/{filename}", method: "get", id: "cli_binary", tagSlug: "assets", params: []Parameter{param(lang, "filename", "path", "filename_path", true, stringSchema())}, okSlug: "binary", content: binaryStream(), errs: []apiErr{{"404", "not_found"}}, Binary: "application/octet-stream", RequestClass: "download", Handler: h.CLIBinary},
 
 		{path: "/robots.txt", method: "get", id: "robots_txt", tagSlug: "well_known", okSlug: "text_value", content: textPlain("User-agent: *"), Handler: h.Robots},
 		{path: "/sitemap.xml", method: "get", id: "sitemap", tagSlug: "well_known", okSlug: "sitemap", content: xmlDocument(), Handler: h.Sitemap},
@@ -810,15 +807,15 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 
 	// Browser reporting uses one canonical route with a validated report name.
 	docs = append(docs, routeDoc{
-		path:       "/api/v1/server/reports/{name}",
-		method:     "post",
-		id:         "report_browser",
-		descKey:    reportIntroKey,
-		tagSlug:    "reports",
-		params:     []Parameter{param(lang, "name", "path", "report_name", true, &Schema{Type: "string", Enum: []string{"csp", "nel", "default"}})},
-		okSlug:     "accepted",
-		statusOK:   "204",
-		Handler: h.Report,
+		path:     "/api/v1/server/reports/{name}",
+		method:   "post",
+		id:       "report_browser",
+		descKey:  reportIntroKey,
+		tagSlug:  "reports",
+		params:   []Parameter{param(lang, "name", "path", "report_name", true, &Schema{Type: "string", Enum: []string{"csp", "nel", "default"}})},
+		okSlug:   "accepted",
+		statusOK: "204",
+		Handler:  h.Report,
 	})
 
 	var registry Registry
@@ -917,18 +914,19 @@ func routeResponseContent(route Route) map[string]MediaType {
 	for mediaType, media := range route.content {
 		content[mediaType] = media
 	}
-	if schema := schemaForModel(route.Response); schema != nil {
-		mediaType := "application/json"
-		if len(content) == 0 {
-			content[mediaType] = MediaType{Schema: schema}
-		} else {
-			for mediaType, media := range content {
-				if strings.Contains(mediaType, "json") {
-					media.Schema = schema
-					content[mediaType] = media
-				}
-			}
+	if strings.HasPrefix(route.Path, "/api/") && route.Binary == "" &&
+		!strings.Contains(route.Path, "/graphql") && !strings.Contains(route.Path, "/mcp") {
+		if _, ok := content["text/plain"]; !ok {
+			content["text/plain"] = MediaType{Schema: stringSchema()}
 		}
+	}
+	if schema := schemaForModel(route.Response); schema != nil {
+		media, ok := content["application/json"]
+		if !ok {
+			media = MediaType{}
+		}
+		media.Schema = schema
+		content["application/json"] = media
 	}
 	if len(content) == 0 {
 		return nil

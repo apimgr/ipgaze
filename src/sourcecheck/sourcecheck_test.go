@@ -47,7 +47,7 @@ func builtInSourceURLs() []sourceURL {
 		}
 	}
 	sources = append(sources,
-		sourceURL{id: "cve_nvd", url: cve.NVDAPIURL + "?resultsPerPage=1&startIndex=0"},
+		sourceURL{id: "cve_nvd", url: cve.NVDFeedURL + "/nvdcve-2.0-modified.meta"},
 	)
 	for _, source := range updater.DefaultReleaseSourceURLs() {
 		sources = append(sources, sourceURL{id: "updater_github_releases", url: source})

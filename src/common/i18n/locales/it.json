@@ -175,6 +175,7 @@
     "disabled": "Disabilitato",
     "required": "Obbligatorio",
     "optional": "Facoltativo",
+    "default": "Predefinito",
     "none": "Nessuno",
     "all": "Tutto",
     "actions": "Azioni",
@@ -270,9 +271,7 @@
     "degraded": "Funzionalità ridotta",
     "degraded_reasons": {
       "server_token_invalid": "Il token operatore non è valido.",
-      "secrets_unreadable": "Il file dei segreti non è leggibile.",
-      "config_conflict": "Gli alias di configurazione legacy in conflitto sono stati conservati per la verifica dell’operatore.",
-      "config_migration_failed": "Un valore di configurazione precedente non è stato migrato ed è stato conservato."
+      "secrets_unreadable": "Il file dei segreti non è leggibile."
     },
     "degraded_reasons_title": "Motivi dello stato degradato",
     "unhealthy": "Non funzionante",
@@ -295,6 +294,8 @@
     "active_connections": "Connessioni attive",
     "last_checked": "Ultimo controllo:",
     "auto_refresh": "Aggiornamento automatico in {seconds}s",
+    "pause_refresh": "Sospendi aggiornamento",
+    "resume_refresh": "Riprendi aggiornamento",
     "ok": "Va bene",
     "connected": "Connesso",
     "disconnected": "Disconnesso",
@@ -1080,6 +1081,7 @@
     "service_operation_aborted": "Operazione annullata.",
     "service_user_installed": "Servizio utente installato e avviato: {path}",
     "service_user_uninstalled": "Servizio utente disinstallato. Binario e dati utente rimossi.",
+    "service_user_unavailable": "Su questa piattaforma non è disponibile un servizio utente. Avvia il server con {command} oppure chiedi a un amministratore di installare il servizio di sistema.",
     "service_user_launch_agent_installed": "LaunchAgent utente installato e avviato: {path}",
     "service_user_launch_agent_uninstalled": "LaunchAgent utente disinstallato. Binario e dati utente rimossi.",
     "service_installed": "Servizio installato e avviato: {path}",
@@ -1200,17 +1202,14 @@
     "secret_encryption_rotated": "Chiave di cifratura ruotata.",
     "secret_dns_reencrypted": "Credenziali DNS-01 ricifrate con il nuovo valore.",
     "secret_encryption_grace": "La chiave di cifratura precedente resta valida per 30 giorni.",
-    "security_help": "Report di sicurezza:\n  list [--status STATUS] - elenca i metadati senza il contenuto\n  show <tracking_id> - mostra i metadati del report\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  export <tracking_id> [--output FILE] - scrive il payload cifrato\n  adopt-legacy - manually rebuild the pre-template security_reports table before startup\n    Field mapping: encrypted_body→body_enc, encryption→body_alg, affected_component→component, credit_preference→credit_pref, maintainer_comment→researcher_comment, access_token_hash→token_hash, last_access_day→token_last_used\n    Status mapping: Received→received, Triaged→triaged, Confirmed→confirmed, Patching→patching, Disclosed→disclosed, Won't Fix→wont_fix\n    Credit mapping: real_name→name, handle→handle, anonymous→anon, no→no\n    Requires operator authorization, a verified backup, a stopped service, and typing BACKUP VERIFIED",
+    "security_help": "Report di sicurezza:\n  list [--status STATUS] - elenca i metadati senza il contenuto\n  show <tracking_id> - mostra i metadati del report\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  export <tracking_id> [--output FILE] - scrive il payload cifrato",
     "security_list_header": "ID TRACCIAMENTO | STATO | GRAVITÀ | COMPONENTE | CREATO UTC | AGGIORNATO UTC",
     "security_report_details": "ID tracciamento: {tracking_id}\nStato: {status}\nGravità: {severity}\nComponente: {component}\nCreato: {created}\nAggiornato: {updated}\nCommento del ricercatore: {comment}",
     "security_disclosure_date": "Data divulgazione: {date}",
     "security_disclosure_unset": "Data divulgazione: non impostata",
     "security_updated": "Report di sicurezza {tracking_id} aggiornato ({old_status} → {new_status}).",
     "security_exported": "Payload cifrato del report {encryption} esportato in {path}.",
-    "security_adopt_done": "Legacy security reports adopted.",
-    "security_adopt_cancelled": "Backup confirmation was not accepted; adoption cancelled.",
-    "security_adopt_mysql_retained": "MySQL/MariaDB retained the previous table with an _adopted suffix; review it before dropping it.",
-    "security_usage": "Uso: ipgaze --maintenance security <list|show|update|export|adopt-legacy>",
+    "security_usage": "Uso: ipgaze --maintenance security <list|show|update|export>",
     "security_show_usage": "Uso: ipgaze --maintenance security show <tracking_id>",
     "security_update_usage": "Uso: ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]",
     "security_export_usage": "Uso: ipgaze --maintenance security export <tracking_id> [--output FILE]",
@@ -1267,7 +1266,7 @@
     "restore_progress": "Ripristino dal backup: {path}",
     "restore_ssl_restored": "  ssl: ripristinato dall’archivio",
     "restore_ssl_missing": "  ssl: assente nell’archivio — certificati SSL esistenti lasciati invariati",
-    "restore_token_preserved": "  server.token: conservato dall’host di destinazione",
+    "restore_token_preserved": "  server.operator_token: conservato dall’host di destinazione",
     "restore_db_restored": "  db: ripristinato dall’archivio",
     "restore_db_missing": "  db: nessuna voce db/ dedicata — lasciato quanto estratto da config/data (se presente)",
     "restore_data_restored": "  data: ripristinati dall’archivio",
@@ -1282,7 +1281,7 @@
     "shell_help": "Comandi di integrazione shell:\n\n  completions [SHELL]   Stampa lo script di completamento\n                        Supportati: bash, zsh, fish, powershell, pwsh\n                        sh, dash e ksh non supportano il completamento programmabile\n\n  init [SHELL]          Stampa il comando di inizializzazione shell\n\nUso:\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} non supporta il completamento programmabile; non c’è nulla da caricare",
     "shell_unknown": "Shell sconosciuta: {shell}. Supportate: bash, zsh, fish, powershell, pwsh",
-    "maintenance_help": "Comandi di manutenzione: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, config, email, tor\n\nConfigurazione:\n  --maintenance config show  Mostra la configurazione unificata e il livello di origine di ogni chiave; i segreti sono mascherati.\n\nBackup:\n  --maintenance backup [file] [--include-ssl] [--include-data]     Crea un archivio di backup\n  --maintenance backup test       Verifica archivio e chiave PGP salvata\n      --include-ssl                Includi chiavi private SSL/TLS (escluse per impostazione predefinita)\n      --include-data               Includi l’intera directory dati (esclusa per impostazione predefinita)\n\n  Contenuto predefinito: server.yml, server.db, template/ e theme/.\n  Esempi: {binary} --maintenance backup; {binary} --maintenance backup --include-ssl\n\nRipristino:\n  --maintenance restore <file>    Ripristina un archivio di backup\nIl servizio deve essere arrestato prima del ripristino. La CLI non lo gestisce; al termine, esegui il comando di avvio mostrato.\n  Gli archivi parziali lasciano invariati i dati e le chiavi SSL esclusi.\n\nRapporti di sicurezza:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list e show non mostrano mai il corpo del rapporto. Le modifiche richiedono autorizzazione.\n\nEmail:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  Invia un’email di prova o visualizza e convalida i modelli. Autorizzazione richiesta.\n  --maintenance security adopt-legacy  One-time pre-start legacy report adoption (backup, stopped service, operator auth required)",
+    "maintenance_help": "Comandi di manutenzione: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, config, email, tor\n\nConfigurazione:\n  --maintenance config show  Mostra la configurazione unificata e il livello di origine di ogni chiave; i segreti sono mascherati.\n\nBackup:\n  --maintenance backup [file] [--include-ssl] [--include-data]     Crea un archivio di backup\n  --maintenance backup test       Verifica archivio e chiave PGP salvata\n      --include-ssl                Includi chiavi private SSL/TLS (escluse per impostazione predefinita)\n      --include-data               Includi l’intera directory dati (esclusa per impostazione predefinita)\n\n  Contenuto predefinito: server.yml, server.db, template/ e theme/.\n  Esempi: {binary} --maintenance backup; {binary} --maintenance backup --include-ssl\n\nRipristino:\n  --maintenance restore <file>    Ripristina un archivio di backup\nIl servizio deve essere arrestato prima del ripristino. La CLI non lo gestisce; al termine, esegui il comando di avvio mostrato.\n  Gli archivi parziali lasciano invariati i dati e le chiavi SSL esclusi.\n\nRapporti di sicurezza:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list e show non mostrano mai il corpo del rapporto. Le modifiche richiedono autorizzazione.\n\nEmail:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  Invia un’email di prova o visualizza e convalida i modelli. Autorizzazione richiesta.",
     "maintenance_unknown": "Comando di manutenzione sconosciuto: {command}",
     "maintenance_available": "Comandi disponibili: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, config, email, tor",
     "backup_check_archive_exists": "Archivio presente",
@@ -1315,7 +1314,10 @@
     "email_template_warning": "Avviso: modello email {name}: {warning}",
     "i2p_provider_missing": "Nessun provider I2P trovato; impossibile {action} l’indirizzo.",
     "banner_running_as_label": "in esecuzione come",
-    "banner_shown_once": "mostrato una volta"
+    "banner_shown_once": "mostrato una volta",
+    "token_usage": "Uso: {binary} token <issue|list|primary|linked>",
+    "token_saved": "Il token proprietario è stato salvato in {path}",
+    "token_save_failed": "L’operazione del token è riuscita, ma non è stato possibile aggiornare la configurazione CLI: {reason}"
   },
   "accessibility": {
     "skip_to_content": "Vai al contenuto",
@@ -1412,7 +1414,7 @@
     "mcp_405_cause": "È stato usato GET o DELETE sull’endpoint MCP",
     "mcp_405_fix": "Usa POST per le richieste MCP.",
     "mcp_project_tools": "Strumenti IPGaze",
-    "mcp_authentication_body": "Ogni richiesta MCP richiede un token Bearer in Authorization e usa gli stessi token dell’API REST; non esiste un token MCP specifico né accesso anonimo. Crea un token collegato per questo client in /server/preferences/tokens e revocalo separatamente. Non usare mai il token principale per un’integrazione permanente. L’operatore può usare server.token per i propri strumenti MCP; offre accesso completo da operatore e va tenuto fuori dai client condivisi o di terze parti.",
+    "mcp_authentication_body": "Ogni richiesta MCP richiede un token Bearer in Authorization e usa gli stessi token dell’API REST; non esiste un token MCP specifico né accesso anonimo. Crea un token collegato per questo client in /server/preferences/tokens e revocalo separatamente. Non usare mai il token principale per un’integrazione permanente. L’operatore può usare server.operator_token per i propri strumenti MCP; offre accesso completo da operatore e va tenuto fuori dai client condivisi o di terze parti.",
     "mcp_token_body": "Crea un token proprietario in /server/preferences/tokens, quindi un token collegato per ogni client MCP e invialo come intestazione Bearer:",
     "mcp_401_fix": "Invia un token Bearer valido del proprietario, collegato o operatore. La risposta include WWW-Authenticate: Bearer."
   },
@@ -1872,7 +1874,7 @@
         "summary": "Controllo dello stato (alias API senza versione, .txt)"
       },
       "api_swagger": {
-        "description": "Restituisce questo documento OpenAPI 3.0 come JSON incondizionatamente, senza negoziazione del contenuto.",
+        "description": "Restituisce questo documento OpenAPI 3.0 in JSON o testo semplice in base all'intestazione Accept.",
         "summary": "Documento OpenAPI"
       },
       "asn": {
@@ -2156,7 +2158,7 @@
         "summary": "Informativa sulla privacy (API v1)"
       },
       "v1_swagger": {
-        "description": "Restituisce questo documento OpenAPI 3.0 come JSON dal percorso API con versione.",
+        "description": "Restituisce questo documento OpenAPI 3.0 in JSON o testo semplice in base all'intestazione Accept.",
         "summary": "Documento OpenAPI (API v1)"
       },
       "v1_security": {

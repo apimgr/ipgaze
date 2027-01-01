@@ -88,6 +88,70 @@ func TestRegistryAssignsRouteKindsAndRejectsContradictions(t *testing.T) {
 	registry.Add(Route{Method: http.MethodGet, Path: "/server/about", Kind: "api", OperationID: "invalidKind"})
 }
 
+func TestBinaryRoutesDeclareDownloadClass(t *testing.T) {
+	seen := 0
+	for _, route := range routeRegistry("en") {
+		if route.OperationID != "cliBinary" && route.OperationID != "cliBinaryV1" {
+			continue
+		}
+		seen++
+		if route.RequestClass != "download" {
+			t.Errorf("route %s has class %q, want download", route.OperationID, route.RequestClass)
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("found %d binary download routes, want 2", seen)
+	}
+}
+
+func TestAPIResponseContentIncludesNegotiatedTextAndProtocolExceptions(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		route    Route
+		wantText bool
+	}{
+		{
+			name: "ordinary API object",
+			route: Route{Path: "/api/v1/example", content: map[string]MediaType{
+				"application/json": {Schema: &Schema{Type: "object"}},
+			}},
+			wantText: true,
+		},
+		{
+			name: "health API",
+			route: Route{Path: "/api/v1/server/healthz", content: map[string]MediaType{
+				"application/json": {Schema: &Schema{Type: "object"}},
+			}},
+			wantText: true,
+		},
+		{
+			name: "GraphQL protocol",
+			route: Route{Path: "/api/v1/server/graphql", content: map[string]MediaType{
+				"application/json": {Schema: &Schema{Type: "object"}},
+			}},
+		},
+		{
+			name: "MCP protocol",
+			route: Route{Path: "/api/v1/server/mcp", content: map[string]MediaType{
+				"application/json": {Schema: &Schema{Type: "object"}},
+			}},
+		},
+		{
+			name: "binary API download",
+			route: Route{Path: "/api/v1/cli/binaries/{filename}", Binary: "application/octet-stream", content: map[string]MediaType{
+				"application/octet-stream": {Schema: &Schema{Type: "string", Format: "binary"}},
+			}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, gotText := routeResponseContent(test.route)["text/plain"]
+			if gotText != test.wantText {
+				t.Fatalf("text/plain response documented = %t, want %t", gotText, test.wantText)
+			}
+		})
+	}
+}
+
 func TestRegistryRejectsInternalFlagOnNonInternalPath(t *testing.T) {
 	defer func() {
 		if recover() == nil {

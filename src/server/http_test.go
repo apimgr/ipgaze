@@ -323,18 +323,6 @@ func testServer() *Server {
 	return s
 }
 
-func TestBrowserReportLogIPAlwaysHashesAddress(t *testing.T) {
-	srv := testServer()
-	got := srv.browserReportLogIP("198.51.100.24")
-	if !strings.HasPrefix(got, "sha256:") || got == "198.51.100.24" {
-		t.Fatalf("default browser-report IP log value = %q, want a hash", got)
-	}
-	srv.config = config.DefaultConfig()
-	if got := srv.browserReportLogIP("198.51.100.24"); !strings.HasPrefix(got, "sha256:") || got == "198.51.100.24" {
-		t.Fatalf("configured browser-report IP log value = %q, want a hash", got)
-	}
-}
-
 func TestGeoIPRoutesFollowReaderAvailabilityAfterRouterBuild(t *testing.T) {
 	srv := testServer()
 	srv.gr = nil
@@ -1009,7 +997,7 @@ func TestCsrfConfigFrom_UsesFixedTokenNames(t *testing.T) {
 		ExemptPaths: []string{"/api/v1/webhooks/*"},
 	}
 	got := csrfConfigFrom(c)
-	if !got.Enabled || got.CookieName != "csrf_token" || got.HeaderName != "X-CSRF-Token" || got.FormField != "csrf_token" {
+	if !got.Enabled || got.CookieName != "ipgaze_csrf" || got.HeaderName != "X-CSRF-Token" || got.FormField != "csrf_token" || got.SameSite != http.SameSiteLaxMode {
 		t.Errorf("csrfConfigFrom did not use fixed token names: %+v", got)
 	}
 	found := false

@@ -568,6 +568,20 @@ func (m *I2PManager) HealthCheckContext(ctx context.Context) error {
 	return nil
 }
 
+// RequestRestartContext asks the provider recovery loop to restart an
+// unhealthy I2P session and returns without waiting for its backoff.
+func (m *I2PManager) RequestRestartContext(ctx context.Context, cause error) {
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
+	m.mu.RLock()
+	svc := m.svc
+	m.mu.RUnlock()
+	if svc != nil {
+		go m.recoverAfterFailure(svc)
+	}
+}
+
 // recoverAfterFailure recreates the provider session with the persisted key,
 // backing off from five seconds to five minutes between failed starts.
 func (m *I2PManager) recoverAfterFailure(failed *service) {

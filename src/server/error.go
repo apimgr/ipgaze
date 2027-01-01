@@ -177,7 +177,8 @@ func (fn appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("ETag", `"`+errorPageAssetStamp+`"`)
 				}
 				w.WriteHeader(e.Code)
-				buf.WriteTo(w) //nolint:errcheck
+				//nolint:errcheck
+				buf.WriteTo(w)
 				return
 			}
 			log.Printf("error page render failed: request_id=%s http_status=%d err=%v",

@@ -2,23 +2,20 @@ package run
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
-	"crypto"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/ProtonMail/go-crypto/openpgp"
-	"github.com/ProtonMail/go-crypto/openpgp/armor"
-	"github.com/ProtonMail/go-crypto/openpgp/packet"
 	"github.com/google/uuid"
 
 	"github.com/apimgr/ipgaze/src/cache"
@@ -75,45 +72,6 @@ func openTestDB(t *testing.T) *db.Store {
 		t.Fatalf("ensure schema: %v", err)
 	}
 	return conn
-}
-
-func legacyV6PGPKeypair(t *testing.T) *pgp.Keypair {
-	t.Helper()
-	keyConfig := &packet.Config{
-		DefaultHash:     crypto.SHA512,
-		Algorithm:       packet.PubKeyAlgoEd25519,
-		Curve:           packet.Curve25519,
-		KeyLifetimeSecs: uint32(pgp.KeyLifetime / time.Second),
-		SigLifetimeSecs: uint32(pgp.KeyLifetime / time.Second),
-		Time:            time.Now,
-		V6Keys:          true,
-	}
-	entity, err := openpgp.NewEntity("ipgaze Security", "", "security@example.com", keyConfig)
-	if err != nil {
-		t.Fatalf("generate legacy v6 PGP entity: %v", err)
-	}
-	encode := func(blockType string, serialize func(io.WriteCloser) error) string {
-		var buf bytes.Buffer
-		writer, err := armor.Encode(&buf, blockType, nil)
-		if err != nil {
-			t.Fatalf("armor legacy v6 PGP key: %v", err)
-		}
-		if err := serialize(writer); err != nil {
-			_ = writer.Close()
-			t.Fatalf("serialize legacy v6 PGP key: %v", err)
-		}
-		if err := writer.Close(); err != nil {
-			t.Fatalf("close legacy v6 PGP armor: %v", err)
-		}
-		return buf.String()
-	}
-	publicArmor := encode(openpgp.PublicKeyType, func(writer io.WriteCloser) error { return entity.Serialize(writer) })
-	privateArmor := encode(openpgp.PrivateKeyType, func(writer io.WriteCloser) error { return entity.SerializePrivate(writer, keyConfig) })
-	createdAt := entity.PrimaryKey.CreationTime.UTC()
-	return &pgp.Keypair{
-		Entity: entity, Fingerprint: pgp.Fingerprint(entity), PublicArmor: publicArmor,
-		PrivateArmor: privateArmor, CreatedAt: createdAt, ExpiresAt: createdAt.Add(pgp.KeyLifetime),
-	}
 }
 
 func TestRemoteDatabaseHasDataDistinguishesSchemaDefaultsFromUserState(t *testing.T) {
@@ -386,6 +344,77 @@ func TestVerifyAuditLogIntegrityChecksHashChain(t *testing.T) {
 	}
 }
 
+func TestVerifyAuditLogIntegritySupportsOCSFAndCEF(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		line func(string) string
+	}{
+		{name: "ocsf", line: func(previous string) string {
+			return `{"metadata":{"event_code":"server.started"},"unmapped":{"prev":"` + previous + `"}}`
+		}},
+		{name: "cef", line: func(previous string) string {
+			return "CEF:0|apimgr|ipgaze|1.0.0|server.started|server.started|3|cs1Label=prev cs1=" + previous
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "audit.log")
+			line := test.line(strings.Repeat("0", 64))
+			if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			entries, brokenLine, err := verifyAuditLogIntegrity(path)
+			if err != nil || entries != 1 || brokenLine != 0 {
+				t.Fatalf("valid %s chain = (%d,%d,%v), want (1,0,nil)", test.name, entries, brokenLine, err)
+			}
+		})
+	}
+}
+
+func TestRecentComplianceEventsReadsOCSFAndCEFArchives(t *testing.T) {
+	dir := t.TempDir()
+	archiveDir := filepath.Join(dir, "audit")
+	if err := os.MkdirAll(archiveDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	since := at.Add(-time.Hour)
+	ocsf, err := json.Marshal(map[string]any{
+		"time": at.UnixMilli(), "time_dt": at.Format("2006-01-02T15:04:05.000Z"),
+		"metadata": map[string]string{"event_code": "compliance.consent_updated"},
+		"unmapped": map[string]string{"category": "compliance"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(archiveDir, "audit.log.2026-12-30.gz")
+	archive, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressed := gzip.NewWriter(archive)
+	if _, err := compressed.Write(append(ocsf, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cef := "CEF:0|apimgr|ipgaze|1.0.0|compliance.data_export_completed|Compliance export|3|rt=" +
+		strconv.FormatInt(at.UnixMilli(), 10) + " cat=compliance outcome=success\n"
+	if err := os.WriteFile(filepath.Join(dir, "audit.log"), []byte(cef), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events, err := recentComplianceEvents(filepath.Join(dir, "audit.log"), since)
+	if err != nil {
+		t.Fatalf("recentComplianceEvents: %v", err)
+	}
+	if events["compliance.consent_updated"] != 1 || events["compliance.data_export_completed"] != 1 {
+		t.Fatalf("recent compliance events = %#v", events)
+	}
+}
+
 func TestMaintenanceTokenList_EmptyDatabase(t *testing.T) {
 	conn := openTestDB(t)
 	out := captureStdout(func() { maintenanceTokenList(conn) })
@@ -571,7 +600,7 @@ func TestBuildLogConfig_MapsLoggingFields(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Logging.Level = "debug"
 	cfg.Server.Logging.Access.Filename = "access.log"
-	cfg.Server.Token = "server-secret"
+	cfg.Server.OperatorToken = "server-secret"
 	cfg.Notify.Email.SMTP.Password = "smtp-secret"
 	cfg.Server.Contact.Admin.Webhooks.Telegram = "https://hooks.example/credential"
 	cfg.Server.Contact.Admin.Webhooks.TelegramSecret = "webhook-secret"
@@ -595,6 +624,17 @@ func TestBuildLogConfigAppliesComplianceAuditRetentionFloor(t *testing.T) {
 	cfg.Server.Logging.Audit.Keep = "none"
 	if got := buildLogConfig(cfg).Audit.Keep; got != "72m" {
 		t.Fatalf("audit keep = %q, want HIPAA minimum 72m", got)
+	}
+}
+
+func TestBuildLogConfigIncludesAuditClientIPOnlyForPCIDSS(t *testing.T) {
+	cfg := config.DefaultConfig()
+	if got := buildLogConfig(cfg).Audit.IncludeClientIP; got {
+		t.Fatal("audit client IP inclusion enabled without PCI DSS")
+	}
+	cfg.Compliance.PCIDSS = true
+	if got := buildLogConfig(cfg).Audit.IncludeClientIP; !got {
+		t.Fatal("audit client IP inclusion disabled with PCI DSS")
 	}
 }
 
@@ -911,7 +951,7 @@ func TestRecoverInstallationSecretRotationAfterDatabaseCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read recovery audit log: %v", err)
 	}
-	if strings.Count(string(auditBytes), `"event":"security.installation_secret_rotated"`) != 1 {
+	if strings.Count(string(auditBytes), `"event_code":"security.installation_secret_rotated"`) != 1 {
 		t.Fatalf("recovery audit event count != 1: %s", auditBytes)
 	}
 	pending, err := security.InstallationSecretRotationPending(conn)
@@ -953,152 +993,21 @@ func TestRecoverPGPRotationWritesAuditEventAtStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer logMgr.Close()
-	if err := recoverPGPRotation(conn, configDir, logMgr, nil, "ipgaze", "security@example.com"); err != nil {
+	if err := recoverPGPRotation(conn, configDir, logMgr, nil); err != nil {
 		t.Fatalf("recover PGP rotation at startup: %v", err)
 	}
-	if err := recoverPGPRotation(conn, configDir, logMgr, nil, "ipgaze", "security@example.com"); err != nil {
+	if err := recoverPGPRotation(conn, configDir, logMgr, nil); err != nil {
 		t.Fatalf("repeat PGP startup recovery: %v", err)
 	}
 	auditBytes, err := os.ReadFile(filepath.Join(auditDir, "audit.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(auditBytes), `"event":"security.pgp_key_rotated"`) != 1 {
+	if strings.Count(string(auditBytes), `"event_code":"security.pgp_key_rotated"`) != 1 {
 		t.Fatalf("PGP recovery audit event count != 1: %s", auditBytes)
 	}
 }
 
-func TestRecoverPGPRotationMigratesLegacyV6Key(t *testing.T) {
-	conn := openTestDB(t)
-	configDir := t.TempDir()
-	secret, err := security.GetOrCreateSecret(conn, security.SecretInstallationSecret)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyKey := legacyV6PGPKeypair(t)
-	if len(legacyKey.Fingerprint) != 64 {
-		t.Fatalf("legacy fingerprint length = %d, want 64", len(legacyKey.Fingerprint))
-	}
-	if err := pgp.SaveKeypair(configDir, legacyKey, secret); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Exec(`INSERT INTO pgp_keypairs (fingerprint, created_at, expires_at, keyservers_published, revoked) VALUES (?, ?, ?, '{}', 0)`, strings.ToLower(legacyKey.Fingerprint), legacyKey.CreatedAt.Unix(), legacyKey.ExpiresAt.Unix()); err != nil {
-		t.Fatal(err)
-	}
-	const privateReport = "retained report encrypted to legacy v6 key"
-	body, err := pgp.EncryptFor(legacyKey.PublicArmor, []byte(privateReport))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Exec(`INSERT INTO security_reports (tracking_id, id_window, severity, component, status, body_enc, body_alg, token_hash) VALUES ('sec_v6_migration', 1, 'high', 'api', 'received', ?, 'pgp', 'hash')`, body); err != nil {
-		t.Fatal(err)
-	}
-	auditDir := t.TempDir()
-	logMgr, err := applog.NewManager(auditDir, applog.DefaultConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer logMgr.Close()
-	if err := recoverPGPRotation(conn, configDir, logMgr, nil, "ipgaze", "security@example.com"); err != nil {
-		t.Fatalf("startup v6-to-v4 migration: %v", err)
-	}
-	if err := recoverPGPRotation(conn, configDir, logMgr, nil, "ipgaze", "security@example.com"); err != nil {
-		t.Fatalf("repeat startup migration recovery: %v", err)
-	}
-	metadata, found, err := pgp.ReadRotationMetadata(conn)
-	if err != nil || !found || len(metadata.Fingerprint) != 40 || metadata.Fingerprint != strings.ToUpper(metadata.Fingerprint) {
-		t.Fatalf("migrated PGP metadata = %+v, found=%t, err=%v", metadata, found, err)
-	}
-	var oldLastRotated sql.NullInt64
-	if err := conn.QueryRow(`SELECT last_rotated_at FROM pgp_keypairs WHERE UPPER(fingerprint) = UPPER(?)`, legacyKey.Fingerprint).Scan(&oldLastRotated); err != nil || !oldLastRotated.Valid {
-		t.Fatalf("legacy v6 history rotation timestamp = %+v, err=%v", oldLastRotated, err)
-	}
-	privateArmor, err := pgp.LoadPrivateArmor(configDir, secret)
-	if err != nil {
-		t.Fatal(err)
-	}
-	activePrivate, err := pgp.ParsePrivate(privateArmor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var migratedBody []byte
-	if err := conn.QueryRow(`SELECT body_enc FROM security_reports WHERE tracking_id = 'sec_v6_migration'`).Scan(&migratedBody); err != nil {
-		t.Fatal(err)
-	}
-	decrypted, err := pgp.DecryptMessage(migratedBody, activePrivate)
-	if err != nil || string(decrypted) != privateReport {
-		t.Fatalf("migrated report decrypt = %q, err=%v", decrypted, err)
-	}
-	archivedArmor, err := pgp.LoadArchivedPrivateArmor(configDir, legacyKey.Fingerprint, secret)
-	if err != nil || archivedArmor != legacyKey.PrivateArmor {
-		t.Fatalf("legacy v6 key archive = %q, err=%v", archivedArmor, err)
-	}
-	auditBytes, err := os.ReadFile(filepath.Join(auditDir, "audit.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(string(auditBytes), `"event":"security.pgp_key_rotated"`) != 1 {
-		t.Fatalf("legacy migration audit event count != 1: %s", auditBytes)
-	}
-}
-
-func TestRecoverPGPRotationResumesCommittedLegacyV6Migration(t *testing.T) {
-	conn := openTestDB(t)
-	configDir := t.TempDir()
-	secret, err := security.GetOrCreateSecret(conn, security.SecretInstallationSecret)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyKey := legacyV6PGPKeypair(t)
-	if err := pgp.SaveKeypair(configDir, legacyKey, secret); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Exec(`INSERT INTO pgp_keypairs (fingerprint, created_at, expires_at, keyservers_published, revoked) VALUES (?, ?, ?, '{}', 0)`, strings.ToLower(legacyKey.Fingerprint), legacyKey.CreatedAt.Unix(), legacyKey.ExpiresAt.Unix()); err != nil {
-		t.Fatal(err)
-	}
-	newKey, err := pgp.Rotate("ipgaze", "security@example.com", legacyKey.Entity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pgp.StageRotation(configDir, newKey, secret); err != nil {
-		t.Fatal(err)
-	}
-	if err := pgp.CommitRotation(context.Background(), conn, newKey, legacyKey.Fingerprint, legacyKey.Entity, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	var pending int
-	if err := conn.QueryRow(`SELECT COUNT(*) FROM security_pgp_key_metadata WHERE fingerprint = ?`, newKey.Fingerprint).Scan(&pending); err != nil || pending != 1 {
-		t.Fatalf("committed migration marker count = %d, err=%v", pending, err)
-	}
-	auditDir := t.TempDir()
-	logMgr, err := applog.NewManager(auditDir, applog.DefaultConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer logMgr.Close()
-	if err := recoverPGPRotation(conn, configDir, logMgr, nil, "ipgaze", "security@example.com"); err != nil {
-		t.Fatalf("resume committed v6 migration: %v", err)
-	}
-	activeArmor, err := pgp.LoadPrivateArmor(configDir, secret)
-	if err != nil || activeArmor != newKey.PrivateArmor {
-		t.Fatalf("resumed active key = %q, err=%v", activeArmor, err)
-	}
-	if _, err := os.Stat(filepath.Join(configDir, pgp.SecurityDirName, "pgp.priv.asc.enc.new")); !os.IsNotExist(err) {
-		t.Fatalf("staged private key remains after recovery: %v", err)
-	}
-	auditBytes, err := os.ReadFile(filepath.Join(auditDir, "audit.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(string(auditBytes), `"event":"security.pgp_key_rotated"`) != 1 {
-		t.Fatalf("resumed migration audit event count != 1: %s", auditBytes)
-	}
-}
-
-// TestRotateEncryptionKey_RotatesAndPersists covers the encryption_key branch
-// of `--maintenance secret rotate` (AI.md PART 11 "Secret Rotation"): the key
-// must change, the previous key must be wrapped in the database, and the
-// replacement must be activated from secrets.yml.
 func TestRotateEncryptionKey_RotatesAndPersists(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "server.yml")
 	cfg, err := config.LoadConfigFromFile(configPath)
@@ -1122,7 +1031,7 @@ func TestRotateEncryptionKey_RotatesAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read rotation audit log: %v", err)
 	}
-	if !strings.Contains(string(auditBytes), `"event":"security.encryption_key_rotated"`) {
+	if !strings.Contains(string(auditBytes), `"event_code":"security.encryption_key_rotated"`) {
 		t.Fatalf("rotation audit event missing: %s", auditBytes)
 	}
 
@@ -1197,7 +1106,7 @@ func TestFinishStagedEncryptionKeyRotationAuditsStartupResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read rotation audit log: %v", err)
 	}
-	if !strings.Contains(string(auditBytes), `"event":"security.encryption_key_rotated"`) {
+	if !strings.Contains(string(auditBytes), `"event_code":"security.encryption_key_rotated"`) {
 		t.Fatalf("startup-resumed rotation audit event missing: %s", auditBytes)
 	}
 	if cfg.Security.EncryptionKey != newKeyB64 {
@@ -1228,8 +1137,9 @@ func TestSecurityReportMaintenanceHelpers(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	legacyCreated := time.Date(2023, time.November, 14, 22, 13, 20, 0, time.UTC).Unix()
-	if _, err := conn.Exec(`UPDATE security_reports SET created_at = ?, updated_at = ? WHERE tracking_id = ?`, legacyCreated, legacyCreated+10, "sec_list"); err != nil {
+	createdAt := time.Date(2023, time.November, 14, 22, 13, 20, 0, time.UTC).Format("2006-01-02 15:04:05")
+	updatedAt := time.Date(2023, time.November, 14, 22, 13, 30, 0, time.UTC).Format("2006-01-02 15:04:05")
+	if _, err := conn.Exec(`UPDATE security_reports SET created_at = ?, updated_at = ? WHERE tracking_id = ?`, createdAt, updatedAt, "sec_list"); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
@@ -1368,8 +1278,7 @@ func TestEmailTestSampleVariablesUsesConfiguredIdentity(t *testing.T) {
 	t.Setenv("DOMAIN", "ips.example.com")
 	cfg := config.DefaultConfig()
 	cfg.Server.Branding.Title = "Test IPGaze"
-	cfg.Server.FQDN = "reference-only.example.test"
-	cfg.Server.SSL.Enabled = true
+	cfg.Server.SSL.Enabled = config.SSLModeTrue
 	cfg.Notify.Email.ReplyTo = "ops@example.test"
 	variables := emailTestSampleVariables(cfg)
 	if variables["app_name"] != "Test IPGaze" || variables["app_url"] != "https://ips.example.com" || variables["notification_reply_to"] != "ops@example.test" {

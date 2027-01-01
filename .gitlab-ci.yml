@@ -213,6 +213,7 @@ workflow-policy:
 $image_refs
 EOF
       if [ "$bad_image" -ne 0 ]; then exit 1; fi
+      bash tests/provider_workflow_inventory.sh
       echo "OK: all GitLab images and services are digest-pinned; Go toolchain follows AI.md"
   rules:
     - when: always
@@ -431,9 +432,6 @@ docker:devel:
         [ "$GOOS" != windows ] || EXT=.exe
         GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$RELDIR/ipgaze-$GOOS-$GOARCH$EXT" ./src
         GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$RELDIR/ipgaze-cli-$GOOS-$GOARCH$EXT" ./src/client
-        if [ "$GOOS" != freebsd ]; then
-          GOOS="$GOOS" GOARCH="$GOARCH" go build -tags gui -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$RELDIR/ipgaze-cli-gui-$GOOS-$GOARCH$EXT" ./src/client
-        fi
       done
       cyclonedx-gomod mod -json -output "$RELDIR/ipgaze-${VERSION}-sbom.cdx.json"
       tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' \

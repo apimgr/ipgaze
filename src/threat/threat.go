@@ -24,7 +24,10 @@ import (
 	"github.com/apimgr/ipgaze/src/tor"
 )
 
-const downloadTimeout = 2 * time.Minute
+const (
+	downloadTimeout = 2 * time.Minute
+	maxSourceAge    = 72 * time.Hour
+)
 
 // Source describes one threat intelligence data source.
 type Source struct {
@@ -102,7 +105,7 @@ func (m *Manager) Initialize() (*Lookup, error) {
 		dest := filepath.Join(m.dataDir, src.File)
 		if _, err := os.Stat(dest); os.IsNotExist(err) {
 			log.Printf("threat: %s not found, downloading...", src.Name)
-			if err := download(client, src.Name, src.URL, dest); err != nil {
+			if err := download(client, src.Name, src.URL, dest, src.Kind); err != nil {
 				if _, gone := sourcehealth.Status("threat_" + src.Name); !gone {
 					log.Printf("threat: warning: failed to download %s: %v", src.Name, err)
 				}
@@ -119,24 +122,29 @@ func (m *Manager) Initialize() (*Lookup, error) {
 	return lk, nil
 }
 
-// HealthStatus reports permanent source failures without making network requests.
+// HealthStatus reports cached source availability and freshness without network requests.
 func (m *Manager) HealthStatus(id string) string {
 	if status, ok := sourcehealth.Status("threat_" + id); ok {
 		return status
 	}
 	for _, source := range m.sources {
 		if source.Name == id {
-			if info, err := os.Stat(filepath.Join(m.dataDir, source.File)); err == nil && info.Size() > 0 {
-				return "ok"
+			info, err := os.Stat(filepath.Join(m.dataDir, source.File))
+			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+				return "degraded"
 			}
-			return "error"
+			updated, err := readSourceFreshness(m.dataDir, source.Name)
+			if err != nil || time.Since(updated) > maxSourceAge || updated.After(time.Now().Add(time.Minute)) {
+				return "degraded"
+			}
+			return "ok"
 		}
 	}
 	return "error"
 }
 
 // Update downloads all configured sources unconditionally and reloads the given Lookup.
-// Called by the scheduler task (threat_update).
+// Called by the application when threat data is explicitly refreshed.
 func (m *Manager) Update(lk *Lookup) error {
 	return m.UpdateContext(context.Background(), lk)
 }
@@ -157,22 +165,15 @@ func (m *Manager) UpdateContext(ctx context.Context, lk *Lookup) error {
 			return err
 		}
 		dest := filepath.Join(m.dataDir, src.File)
-		if err := downloadContext(ctx, client, src.Name, src.URL, dest); err != nil {
-			if _, gone := sourcehealth.Status("threat_" + src.Name); !gone {
+		if err := downloadContext(ctx, client, src.Name, src.URL, dest, src.Kind); err != nil {
+			if status, permanent := sourcehealth.Status("threat_" + src.Name); !permanent || status != "error" {
+				sourcehealth.MarkDegraded("threat_" + src.Name)
 				log.Printf("threat: failed to download %s: %v", src.Name, err)
 			}
 			lastErr = err
 		} else {
 			log.Printf("threat: updated %s", src.Name)
 		}
-	}
-
-	tsPath := filepath.Join(m.dataDir, ".last_updated")
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := os.WriteFile(tsPath, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
-		return fmt.Errorf("threat: write update marker: %w", err)
 	}
 
 	if err := lk.LoadDirContext(ctx, m.dataDir, m.sources); err != nil {
@@ -182,44 +183,115 @@ func (m *Manager) UpdateContext(ctx context.Context, lk *Lookup) error {
 }
 
 // download fetches url and writes it atomically to dest (write to temp then rename).
-func download(client *http.Client, id, url, dest string) error {
-	return downloadContext(context.Background(), client, id, url, dest)
+func download(client *http.Client, id, url, dest, kind string) error {
+	return downloadContext(context.Background(), client, id, url, dest, kind)
 }
 
-func downloadContext(ctx context.Context, client *http.Client, id, url, dest string) error {
+func downloadContext(ctx context.Context, client *http.Client, id, url, dest, kind string) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		sourcehealth.MarkDegraded("threat_" + id)
+		return fmt.Errorf("threat: source %s has an invalid configured URL", id)
 	}
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	resp, err := httpretry.Do(ctx, client, request, 3, time.Second, true)
 	if err != nil {
-		return err
+		sourcehealth.MarkDegraded("threat_" + id)
+		return fmt.Errorf("threat: download source %s: %w", id, sourcehealth.RedactError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		sourcehealth.MarkGone("threat_"+id, url, resp.StatusCode, "error")
-		return fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
+		sourceID := "threat_" + id
+		if !sourcehealth.MarkGone(sourceID, url, resp.StatusCode, "error") {
+			if !sourcehealth.MarkConfigurationFailure(sourceID, url, resp.StatusCode) {
+				sourcehealth.MarkDegraded(sourceID)
+			}
+		}
+		return fmt.Errorf("HTTP %d for threat source %s", resp.StatusCode, id)
 	}
 	// Cap at 50 MB to prevent unbounded reads.
 	limited := io.LimitReader(resp.Body, 50*1024*1024)
 	data, err := io.ReadAll(limited)
 	if err != nil {
+		sourcehealth.MarkDegraded("threat_" + id)
 		return err
 	}
 	if err := ctx.Err(); err != nil {
+		sourcehealth.MarkDegraded("threat_" + id)
 		return err
+	}
+	if !validThreatList(data, kind) {
+		sourcehealth.MarkDegraded("threat_" + id)
+		return fmt.Errorf("threat: source %s returned no valid entries", id)
 	}
 	// Write atomically via a temp file in the same directory.
 	tmp := dest + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		sourcehealth.MarkDegraded("threat_" + id)
 		return err
 	}
 	if err := os.Rename(tmp, dest); err != nil {
+		sourcehealth.MarkDegraded("threat_" + id)
 		return err
+	}
+	if err := writeSourceFreshness(filepath.Dir(dest), id, time.Now().UTC()); err != nil {
+		sourcehealth.MarkDegraded("threat_" + id)
+		return fmt.Errorf("threat: write freshness marker for %s: %w", id, err)
 	}
 	sourcehealth.Clear("threat_" + id)
 	return nil
+}
+
+func validThreatList(data []byte, kind string) bool {
+	if len(data) == 0 || kind == "" {
+		return false
+	}
+	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if index := strings.IndexAny(line, " \t"); index != -1 {
+			line = strings.TrimSpace(line[:index])
+		}
+		if strings.Contains(line, "/") {
+			if _, _, err := net.ParseCIDR(line); err == nil {
+				return true
+			}
+			continue
+		}
+		if net.ParseIP(line) != nil {
+			return true
+		}
+		if kind == "proxy" {
+			address := line
+			if separator := strings.LastIndex(address, "@"); separator >= 0 {
+				address = address[separator+1:]
+			}
+			if host, _, err := net.SplitHostPort(address); err == nil && net.ParseIP(host) != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func writeSourceFreshness(dir, id string, updated time.Time) error {
+	path := filepath.Join(dir, id+".last_updated")
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(updated.UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func readSourceFreshness(dir, id string) (time.Time, error) {
+	data, err := os.ReadFile(filepath.Join(dir, id+".last_updated"))
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339, strings.TrimSpace(string(data)))
 }
 
 // kindSet holds the parsed entries for one threat kind (tor/vpn/proxy).

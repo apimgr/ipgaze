@@ -11,24 +11,24 @@
   <section id="summary" class="section-card" aria-labelledby="privacy-section-1">
     <h2 id="privacy-section-1">{{t .Lang "privacy.summary"}}</h2>
     <p>{{t .Lang "privacy.last_updated"}} {{.BuildDate}}</p>
-    <div class="stack key-points">
-      <div class="stack key-point">
+    <div class="stack">
+      <div class="stack">
         <span class="icon">🔒</span>
         <strong>{{t .Lang "privacy.data_stored"}}</strong>
       </div>
       {{ if .Privacy.Data.Sold }}
-      <div class="stack key-point key-point-warning">
+      <div class="stack alert alert-warning" role="status">
         <span class="icon">⚠️</span>
         <strong>{{t .Lang "privacy.may_sell"}}</strong>
         <p><a href="#ccpa-opt-out">{{t .Lang "privacy.ccpa_do_not_sell"}}</a></p>
       </div>
       {{ else }}
-      <div class="stack key-point">
+      <div class="stack">
         <span class="icon">🚫</span>
         <strong>{{t .Lang "privacy.never_sell"}}</strong>
       </div>
       {{ end }}
-      <div class="stack key-point">
+      <div class="stack">
         <span class="icon">🎛️</span>
         <strong>{{t .Lang "privacy.you_control"}}</strong>
       </div>
@@ -53,9 +53,7 @@
     <p>{{t .Lang "privacy.no_analytics"}}</p>
     {{ end }}
 
-    <div class="manage-cookies">
-      <button type="button" class="btn btn-secondary" data-action="cookie-preferences">{{t .Lang "privacy.manage_cookies"}}</button>
-    </div>
+    <button type="button" class="btn btn-secondary" data-action="cookie-preferences">{{t .Lang "privacy.manage_cookies"}}</button>
   </section>
 
   <!-- Data Collection - operator-defined content -->

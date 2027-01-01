@@ -37,6 +37,23 @@ type Cache interface {
 	Close() error
 }
 
+// Stats describes a point-in-time cache snapshot. Evictions is cumulative
+// for the lifetime of the backend and counts backend-driven evictions only.
+type Stats struct {
+	Items     int64
+	Bytes     int64
+	Evictions uint64
+	// EvictionScope names the backend whose eviction counter is reported.
+	// Empty means the eviction count belongs to this cache instance.
+	EvictionScope string
+}
+
+// StatsProvider is implemented by backends that can report cache occupancy.
+// It remains optional so third-party Cache implementations stay compatible.
+type StatsProvider interface {
+	Stats(ctx context.Context) (Stats, error)
+}
+
 // SlidingWindowCounter is implemented by external caches that can atomically
 // track rate-limit events across server instances.
 type SlidingWindowCounter interface {
@@ -47,9 +64,8 @@ type SlidingWindowCounter interface {
 // ErrNotFound is returned by Get when the requested key does not exist.
 var ErrNotFound = fmt.Errorf("cache: key not found")
 
-// ApplyEnvOverrides is retained for compatibility. Connection environment
-// variables are consumed only during first-run config initialization.
-func ApplyEnvOverrides(_ *config.CacheConfig) {}
+// ErrStatsUnavailable indicates a backend does not expose occupancy stats.
+var ErrStatsUnavailable = fmt.Errorf("cache: stats unavailable")
 
 // NewCache constructs the appropriate Cache backend from cfg.
 // Supported types: "none", "memory", "valkey", "redis".
@@ -68,6 +84,43 @@ func NewCache(cfg config.CacheConfig) (Cache, error) {
 			return nil, fmt.Errorf("cache connection URL has an unsupported scheme; use valkey://, valkeys://, redis://, or rediss://")
 		}
 		return newMemoryCache(prefix, defaultTTL), nil
+	}
+}
+
+// ClearApplicationKeys removes only keys owned by the configured application
+// prefix from a persistent Redis or Valkey database.
+func ClearApplicationKeys(ctx context.Context, cfg config.CacheConfig) error {
+	if cfg.Type != "redis" && cfg.Type != "valkey" {
+		return nil
+	}
+	if cfg.Prefix == "" {
+		return fmt.Errorf("cache: application key prefix is empty")
+	}
+	backend, err := NewCache(cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = backend.Close() }()
+	redisBackend, ok := backend.(*redisCache)
+	if !ok {
+		return fmt.Errorf("cache: persistent backend is unavailable")
+	}
+	pattern := redisBackend.prefix + "*"
+	var cursor uint64
+	for {
+		keys, next, scanErr := redisBackend.client.Scan(ctx, cursor, pattern, 500).Result()
+		if scanErr != nil {
+			return fmt.Errorf("cache: scan application keys: %w", scanErr)
+		}
+		if len(keys) > 0 {
+			if err := redisBackend.client.Del(ctx, keys...).Err(); err != nil {
+				return fmt.Errorf("cache: delete application keys: %w", err)
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			return nil
+		}
 	}
 }
 
@@ -107,6 +160,7 @@ func (n *noopCache) Delete(_ context.Context, _ string) error { return nil }
 func (n *noopCache) Flush(_ context.Context) error            { return nil }
 func (n *noopCache) Ping(_ context.Context) error             { return nil }
 func (n *noopCache) Close() error                             { return nil }
+func (n *noopCache) Stats(_ context.Context) (Stats, error)   { return Stats{}, nil }
 
 // ---------- memory backend ----------
 
@@ -129,6 +183,7 @@ type memoryCache struct {
 	defaultTTL  time.Duration
 	stopJanitor chan struct{}
 	closeOnce   sync.Once
+	evictions   uint64
 }
 
 func newMemoryCache(prefix string, defaultTTL time.Duration) Cache {
@@ -156,6 +211,7 @@ func (m *memoryCache) runJanitor() {
 			for k, e := range m.entries {
 				if now.After(e.expires) {
 					delete(m.entries, k)
+					m.evictions++
 				}
 			}
 			m.mu.Unlock()
@@ -176,7 +232,10 @@ func (m *memoryCache) Get(_ context.Context, key string) ([]byte, error) {
 	}
 	if time.Now().After(e.expires) {
 		m.mu.Lock()
-		delete(m.entries, m.key(key))
+		if current, exists := m.entries[m.key(key)]; exists && current.expires.Equal(e.expires) {
+			delete(m.entries, m.key(key))
+			m.evictions++
+		}
 		m.mu.Unlock()
 		return nil, ErrNotFound
 	}
@@ -212,6 +271,24 @@ func (m *memoryCache) Flush(_ context.Context) error {
 }
 
 func (m *memoryCache) Ping(_ context.Context) error { return nil }
+
+func (m *memoryCache) Stats(_ context.Context) (Stats, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	var snapshot Stats
+	for key, entry := range m.entries {
+		if now.After(entry.expires) {
+			delete(m.entries, key)
+			m.evictions++
+			continue
+		}
+		snapshot.Items++
+		snapshot.Bytes += int64(len(key) + len(entry.value))
+	}
+	snapshot.Evictions = m.evictions
+	return snapshot, nil
+}
 
 func (m *memoryCache) Close() error {
 	m.closeOnce.Do(func() { close(m.stopJanitor) })
@@ -359,6 +436,23 @@ func newRedisCache(cfg config.CacheConfig, prefix string, defaultTTL time.Durati
 		}
 		opts.Addr = net.JoinHostPort(host, fmt.Sprintf("%d", port))
 	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.TLSMode))
+	if mode != "" {
+		switch mode {
+		case "off":
+			urlTLSMode = cacheURLTLSDisabled
+		case "require", "verify-ca", "verify-full":
+			urlTLSMode = cacheURLTLSEnabled
+		default:
+			return nil, fmt.Errorf("cache: invalid TLS mode")
+		}
+	}
+	if mode == "off" && (cfg.TLSCA != "" || cfg.TLSCert != "" || cfg.TLSKey != "") {
+		return nil, fmt.Errorf("cache: TLS files cannot be used with TLS mode off")
+	}
+	if mode == "off" {
+		opts.TLSConfig = nil
+	}
 
 	requestedTLS := cfg.TLS || opts.TLSConfig != nil || cfg.TLSCA != "" || cfg.TLSCert != "" || cfg.TLSKey != ""
 	if urlTLSMode != cacheURLTLSUnset {
@@ -370,13 +464,35 @@ func newRedisCache(cfg config.CacheConfig, prefix string, defaultTTL time.Durati
 			tlsCfg = opts.TLSConfig.Clone()
 			tlsCfg.MinVersion = tls.VersionTLS12
 		}
-		if cfg.TLS || urlTLSMode == cacheURLTLSEnabled {
-			tlsCfg.InsecureSkipVerify = cfg.TLSSkipVerify //nolint:gosec
+		if mode == "require" {
+			//nolint:gosec
+			tlsCfg.InsecureSkipVerify = true
+		} else if mode == "verify-ca" {
+			//nolint:gosec
+			tlsCfg.InsecureSkipVerify = true
+			tlsCfg.VerifyConnection = func(state tls.ConnectionState) error {
+				if len(state.PeerCertificates) == 0 {
+					return fmt.Errorf("cache: TLS peer sent no certificates")
+				}
+				intermediates := x509.NewCertPool()
+				for _, cert := range state.PeerCertificates[1:] {
+					intermediates.AddCert(cert)
+				}
+				_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: tlsCfg.RootCAs, Intermediates: intermediates})
+				return err
+			}
+		} else if mode == "verify-full" {
+			tlsCfg.InsecureSkipVerify = false
+		} else if cfg.TLS || urlTLSMode == cacheURLTLSEnabled {
+			//nolint:gosec
+			tlsCfg.InsecureSkipVerify = cfg.TLSSkipVerify
 			if urlTLSMode == cacheURLTLSEnabled && !verifySpecified {
-				tlsCfg.InsecureSkipVerify = true //nolint:gosec
+				//nolint:gosec
+				tlsCfg.InsecureSkipVerify = true
 			}
 			if verifySpecified {
-				tlsCfg.InsecureSkipVerify = urlSkipVerify //nolint:gosec
+				//nolint:gosec
+				tlsCfg.InsecureSkipVerify = urlSkipVerify
 			}
 		}
 		if caPath := cfg.TLSCA; caPath != "" {
@@ -393,7 +509,10 @@ func newRedisCache(cfg config.CacheConfig, prefix string, defaultTTL time.Durati
 				return nil, fmt.Errorf("cache: tls_ca contains no certificates")
 			}
 			tlsCfg.RootCAs = pool
-			tlsCfg.InsecureSkipVerify = false
+			if mode != "require" {
+				//nolint:gosec
+				tlsCfg.InsecureSkipVerify = mode == "verify-ca"
+			}
 		}
 		if cfg.TLSCert != "" || cfg.TLSKey != "" {
 			certPath, certErr := resolveTLSFile(cfg.TLSCert)
@@ -543,10 +662,71 @@ func (r *redisCache) Delete(ctx context.Context, key string) error {
 }
 
 func (r *redisCache) Flush(ctx context.Context) error {
-	if err := r.client.FlushDB(ctx).Err(); err != nil {
-		return fmt.Errorf("cache: redis flushdb: %w", err)
+	if r.prefix == "" {
+		return fmt.Errorf("cache: cannot flush persistent cache without an application prefix")
 	}
-	return nil
+	pattern := r.prefix + "*"
+	var cursor uint64
+	for {
+		keys, next, err := r.client.Scan(ctx, cursor, pattern, 500).Result()
+		if err != nil {
+			return fmt.Errorf("cache: redis scan for flush: %w", err)
+		}
+		if len(keys) > 0 {
+			if err := r.client.Del(ctx, keys...).Err(); err != nil {
+				return fmt.Errorf("cache: redis delete for flush: %w", err)
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			return nil
+		}
+	}
+}
+
+func (r *redisCache) Stats(ctx context.Context) (Stats, error) {
+	if r.prefix == "" {
+		return Stats{}, fmt.Errorf("cache: cannot measure persistent cache without an application prefix")
+	}
+	var snapshot Stats
+	var cursor uint64
+	pattern := r.prefix + "*"
+	for {
+		keys, next, err := r.client.Scan(ctx, cursor, pattern, 500).Result()
+		if err != nil {
+			return Stats{}, fmt.Errorf("cache: redis scan for stats: %w", err)
+		}
+		for _, key := range keys {
+			size, err := r.client.MemoryUsage(ctx, key).Result()
+			if err != nil && err != redis.Nil {
+				return Stats{}, fmt.Errorf("cache: redis memory usage: %w", err)
+			}
+			if err == nil {
+				snapshot.Items++
+				snapshot.Bytes += size
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			break
+		}
+	}
+	info, err := r.client.Info(ctx, "stats").Result()
+	if err != nil {
+		return Stats{}, fmt.Errorf("cache: redis stats info: %w", err)
+	}
+	for _, line := range strings.Split(info, "\n") {
+		if strings.HasPrefix(line, "evicted_keys:") {
+			value := strings.TrimSpace(strings.TrimPrefix(line, "evicted_keys:"))
+			snapshot.Evictions, err = strconv.ParseUint(value, 10, 64)
+			if err != nil {
+				return Stats{}, fmt.Errorf("cache: parse redis eviction count: %w", err)
+			}
+			break
+		}
+	}
+	snapshot.EvictionScope = "redis_server"
+	return snapshot, nil
 }
 
 func (r *redisCache) Ping(ctx context.Context) error {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,12 +40,13 @@ func removeExpiredRotatedLogs(logDir string, cutoff time.Time) (uint64, error) {
 	if logDir == "" {
 		return 0, nil
 	}
-	entries, err := os.ReadDir(logDir)
+	archiveDir := filepath.Join(logDir, "old")
+	entries, err := os.ReadDir(archiveDir)
 	if os.IsNotExist(err) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read log directory: %w", err)
+		return 0, fmt.Errorf("read rotated log directory: %w", err)
 	}
 	var freed uint64
 	var failures []error
@@ -53,7 +55,7 @@ func removeExpiredRotatedLogs(logDir string, cutoff time.Time) (uint64, error) {
 		if !isRotatedLogName(name) {
 			continue
 		}
-		path := filepath.Join(logDir, name)
+		path := filepath.Join(archiveDir, name)
 		info, err := os.Lstat(path)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("inspect rotated log %q: %w", name, err))
@@ -73,15 +75,26 @@ func removeExpiredRotatedLogs(logDir string, cutoff time.Time) (uint64, error) {
 
 func isRotatedLogName(name string) bool {
 	withoutCompression := strings.TrimSuffix(name, ".gz")
-	if filepath.Ext(withoutCompression) != ".log" {
-		return false
+	for index := 1; index+len("2006-01-02") <= len(withoutCompression); index++ {
+		if withoutCompression[index] != '.' {
+			continue
+		}
+		date := withoutCompression[index+1 : index+1+len("2006-01-02")]
+		if _, err := time.Parse("2006-01-02", date); err != nil {
+			continue
+		}
+		tail := withoutCompression[index+1+len("2006-01-02"):]
+		if tail == "" {
+			return true
+		}
+		if strings.HasPrefix(tail, ".") {
+			suffix, err := strconv.Atoi(strings.TrimPrefix(tail, "."))
+			if err == nil && suffix > 0 {
+				return true
+			}
+		}
 	}
-	base := strings.TrimSuffix(withoutCompression, ".log")
-	if len(base) < 16 || base[len(base)-16] != '-' {
-		return false
-	}
-	_, err := time.Parse("20060102-150405", base[len(base)-15:])
-	return err == nil
+	return false
 }
 
 func backupBytes(backupDir string) (uint64, error) {

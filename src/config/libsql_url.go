@@ -8,12 +8,12 @@ import (
 )
 
 type libSQLURLResult struct {
-	URL            string
-	Token          string
-	TokenFromURL   bool
-	TokenConflict  bool
+	URL              string
+	Token            string
+	TokenFromURL     bool
+	TokenConflict    bool
 	RemovedQueryKeys []string
-	MalformedQuery bool
+	MalformedQuery   bool
 }
 
 func normalizeLibSQLURL(raw, explicitToken string) (libSQLURLResult, bool) {

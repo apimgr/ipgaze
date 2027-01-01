@@ -4,7 +4,7 @@ set -eo pipefail
 # =============================================================================
 # Container Entrypoint Script - MINIMAL
 # Only: set env, start services, start binary, handle signals
-# Binary handles: directories, permissions, user/group, Tor, migrations, etc.
+# Binary handles: directories, permissions, user/group, reset, Tor, and setup.
 # =============================================================================
 
 APP_NAME="ipgaze"

@@ -6,6 +6,21 @@ set -euo pipefail
 IMAGE_TEST_ROOT="$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd)"
 cd "$IMAGE_TEST_ROOT"
 
+__check_compose_port_mappings() {
+  local expected="published: \"\${IPGAZE_HOST_PORT:-64000-64999}\""
+  local compose_file
+  for compose_file in docker/docker-compose.yml docker/docker-compose.dev.yml; do
+    if ! grep -Fq -- "$expected" "$compose_file"; then
+      printf 'ERROR: %s must select an available host port from the 64xxx range\n' "$compose_file" >&2
+      return 1
+    fi
+  done
+  if ! grep -Fq -- "172.17.0.1:\${TEST_HOST_PORT:?set by tests/compose.sh}:80" docker/docker-compose.test.yml; then
+    printf 'ERROR: test Compose must use the host port selected by tests/compose.sh\n' >&2
+    return 1
+  fi
+}
+
 __idea_value() {
   awk -v key="$1:" '$1 == key { $1 = ""; sub(/^[[:space:]]+/, ""); print; exit }' IDEA.md
 }
@@ -65,6 +80,8 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 IMAGE="$1"
+
+__check_compose_port_mappings
 
 case "$IMAGE_TEST_TIMEOUT:$TOR_BOOTSTRAP_TIMEOUT:$REQUIRE_OVERLAY" in
   *[!0-9:]* | :* | *:)

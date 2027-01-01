@@ -21,7 +21,7 @@ func TestHasUserServiceInstallPath(t *testing.T) {
 		{name: "Linux OpenRC has no user service", goos: "linux", serviceType: svcmgr.ServiceOpenRC},
 		{name: "Linux runit has no user service", goos: "linux", serviceType: svcmgr.ServiceRunit},
 		{name: "macOS launchd", goos: "darwin", serviceType: svcmgr.ServiceLaunchd, want: true},
-		{name: "Windows service requires elevation", goos: "windows", serviceType: svcmgr.ServiceWindows},
+		{name: "Windows Task Scheduler user service", goos: "windows", serviceType: svcmgr.ServiceWindows, want: true},
 		{name: "BSD rc.d has no user service", goos: "freebsd", serviceType: svcmgr.ServiceBSDRC},
 	}
 	for _, test := range tests {

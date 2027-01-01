@@ -33,6 +33,102 @@ func TestLoadDoesNotSplitServerConfigOrCreateDropInDirectory(t *testing.T) {
 	}
 }
 
+func TestMergeConfigNodesEmptyValuesUseDocumentedSemantics(t *testing.T) {
+	parseRoot := func(source string) *yaml.Node {
+		t.Helper()
+		var document yaml.Node
+		if err := yaml.Unmarshal([]byte(source), &document); err != nil {
+			t.Fatalf("parse configuration fixture: %v", err)
+		}
+		if len(document.Content) != 1 {
+			t.Fatal("configuration fixture has no root node")
+		}
+		return document.Content[0]
+	}
+
+	base := parseRoot(`db:
+  user: lower-user
+  url: postgres://db.example/app
+web:
+  cors: https://lower.example
+compliance:
+  standards: [gdpr]
+branding:
+  content:
+    tagline:
+      body: Lower text
+`)
+	upper := parseRoot(`db:
+  user: ""
+  url: ""
+web:
+  cors: ""
+compliance:
+  standards: []
+branding:
+  content:
+    tagline:
+      body: ""
+`)
+	pruneEmptyConfigValues(upper, "")
+	var overrides []configOverride
+	mergeConfigNodes(base, upper, "", "server.d/10-test.yml", map[string]string{}, map[string]configSourceLocation{}, &overrides)
+
+	encoded, err := yaml.Marshal(base)
+	if err != nil {
+		t.Fatalf("marshal merged configuration: %v", err)
+	}
+	var merged map[string]any
+	if err := yaml.Unmarshal(encoded, &merged); err != nil {
+		t.Fatalf("decode merged configuration: %v", err)
+	}
+	db := merged["db"].(map[string]any)
+	if db["user"] != "lower-user" {
+		t.Errorf("empty db.user = %#v, want lower-layer value", db["user"])
+	}
+	if db["url"] != "" {
+		t.Errorf("empty db.url = %#v, want explicit empty value", db["url"])
+	}
+	web := merged["web"].(map[string]any)
+	if web["cors"] != "" {
+		t.Errorf("empty web.cors = %#v, want explicit empty value", web["cors"])
+	}
+	compliance := merged["compliance"].(map[string]any)
+	if standards := compliance["standards"].([]any); len(standards) != 0 {
+		t.Errorf("empty compliance.standards = %#v, want empty list", standards)
+	}
+	branding := merged["branding"].(map[string]any)
+	content := branding["content"].(map[string]any)
+	tagline := content["tagline"].(map[string]any)
+	if tagline["body"] != "" {
+		t.Errorf("empty branding.content.tagline.body = %#v, want explicit empty value", tagline["body"])
+	}
+}
+
+func TestEmptyConfigValueExceptionInventory(t *testing.T) {
+	for _, path := range []string{
+		"server.port", "server.base_path", "server.operator_token",
+		"db.driver", "db.url", "db.port", "db.tls.mode", "db.cache.tls.mode",
+		"logging.level", "logging.access_log.pattern",
+		"metric.prometheus.token", "metric.grafana.token", "metric.loki.status_token",
+		"ssl.key", "ssl.letsencrypt.email", "web.cors", "web.security_txt.policy", "branding.accent",
+		"security.blocklists.message", "notify.email.smtp.host", "notify.email.from.name",
+		"notify.email.from.address", "notify.email.reply_to", "contact.admin.email", "contact.general.email",
+		"builds.egress_proxy", "update.min_version.cli", "tor.binary", "i2p.binary",
+		"geoip.allow_countries", "geoip.deny_countries", "compliance.standards", "analytics.provider",
+		"seo.canonical_url", "seo.opengraph.site_name", "seo.feed.title", "branding.content.title.body",
+	} {
+		if !emptyConfigValueIsMeaningful(path) {
+			t.Errorf("documented empty value %q is not recognized", path)
+		}
+	}
+	for _, path := range []string{"db.user", "contact.dpo.email", "metric.loki.url", "branding.title"} {
+		if emptyConfigValueIsMeaningful(path) {
+			t.Errorf("undocumented empty value %q is treated as explicit", path)
+		}
+	}
+}
+
 func TestInitOnlyEnvironmentSeedsFirstRunAndIsIgnoredLater(t *testing.T) {
 	resetGlobals()
 	t.Cleanup(resetGlobals)
@@ -247,62 +343,5 @@ func TestSetConfigValueRefusesReadOnlySource(t *testing.T) {
 	}
 	if err := SetConfigValue(dir, "server.mode", "debug"); err == nil || !strings.Contains(err.Error(), "read-only") {
 		t.Fatalf("read-only source error = %v, want a read-only error", err)
-	}
-}
-
-func TestLoadDoesNotReadOrRenameYamlDropInDirectory(t *testing.T) {
-	resetGlobals()
-	t.Cleanup(resetGlobals)
-	dir := t.TempDir()
-	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	legacyDir := filepath.Join(dir, "yaml.d")
-	if err := os.Mkdir(legacyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacyPath := filepath.Join(legacyDir, "10-old.yml")
-	if err := os.WriteFile(legacyPath, []byte("server:\n  port: '9191'\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := LoadConfigFromFile(path)
-	if err != nil {
-		t.Fatalf("load configuration: %v", err)
-	}
-	if cfg.Server.Port != DefaultConfig().Server.Port {
-		t.Fatalf("server.port = %q, want default %q", cfg.Server.Port, DefaultConfig().Server.Port)
-	}
-	if _, err := os.Stat(legacyPath); err != nil {
-		t.Fatalf("old drop-in was moved or removed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "server.d")); !os.IsNotExist(err) {
-		t.Fatalf("load created server.d while ignoring yaml.d: %v", err)
-	}
-}
-
-func TestLoadDoesNotMapLegacyServerKeys(t *testing.T) {
-	resetGlobals()
-	t.Cleanup(resetGlobals)
-	path := filepath.Join(t.TempDir(), "server.yml")
-	original := []byte("server:\n  title: Old title\n")
-	if err := os.WriteFile(path, original, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := LoadConfigFromFile(path)
-	if err != nil {
-		t.Fatalf("load configuration: %v", err)
-	}
-	if cfg.Server.Branding.Title == "Old title" {
-		t.Fatal("legacy server.title was mapped to server.branding.title")
-	}
-	stored, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(stored) != string(original) {
-		t.Fatalf("load rewrote the old config: got %q, want %q", stored, original)
 	}
 }

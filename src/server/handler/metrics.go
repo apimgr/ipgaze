@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/common/publicjson"
+	"github.com/apimgr/ipgaze/src/config"
 	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/server/metrics"
@@ -76,6 +76,7 @@ func MetricsAuth(cfg config.MetricsConfig, token string, h http.Handler, onRejec
 			return
 		}
 		metrics.RecordAuthAttempt("metrics", "success")
+		padMetricsAuth(start)
 		h.ServeHTTP(w, r)
 	})
 }

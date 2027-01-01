@@ -44,11 +44,11 @@ const (
 	backupHeaderMagic     = "BKUP1"
 	backupHeaderFixedLen  = 55
 	backupMinArgonMemory  = 8192
-	backupMaxArgonMemory  = 1048576
+	backupMaxArgonMemory  = 65536
 	backupMinArgonTime    = 1
-	backupMaxArgonTime    = 10
+	backupMaxArgonTime    = 3
 	backupMinArgonThreads = 1
-	backupMaxArgonThreads = 16
+	backupMaxArgonThreads = 4
 	// AES-256
 	backupKeyLen = 32
 )
@@ -401,8 +401,8 @@ func collectConnectionTLSPaths(node *yaml.Node, prefix string, paths *[]string) 
 				full = prefix + "." + key
 			}
 			switch full {
-			case "cache.tls_ca", "cache.tls_cert", "cache.tls_key",
-				"server.logs.remote.syslog.tls.ca_file", "server.logs.remote.syslog.tls.client_cert_file", "server.logs.remote.syslog.tls.client_key_file":
+			case "db.cache.tls.ca", "db.cache.tls.cert", "db.cache.tls.key",
+				"logging.syslog.tls.ca", "logging.syslog.tls.cert", "logging.syslog.tls.key":
 				if value.Kind == yaml.ScalarNode && strings.TrimSpace(value.Value) != "" {
 					*paths = append(*paths, strings.TrimSpace(value.Value))
 				}
@@ -525,19 +525,25 @@ func (layout backupArchiveLayout) isRemoteDatabase() bool {
 	return layout.cacheDBPath != ""
 }
 
-func ensureBackupSourceDriver(manifest map[string]interface{}, layout backupArchiveLayout) {
-	if _, ok := manifest["source_driver"]; ok {
-		return
-	}
+func ensureBackupSourceDriver(manifest map[string]interface{}, layout backupArchiveLayout) error {
 	driver := strings.ToLower(strings.TrimSpace(layout.sourceDriver))
 	if driver == "" {
 		if layout.isRemoteDatabase() {
-			driver = "libsql"
-		} else {
-			driver = "sqlite"
+			return errors.New("backup source database driver is unknown")
 		}
+		driver = "sqlite"
+	}
+	switch driver {
+	case "mariadb":
+		driver = "mysql"
+	case "postgresql", "postgresql+pgx":
+		driver = "postgres"
+	case "sqlite", "postgres", "mysql", "libsql", "mssql":
+	default:
+		return fmt.Errorf("backup source database driver %q is unsupported", driver)
 	}
 	manifest["source_driver"] = driver
+	return nil
 }
 
 // computeBackupContentChecksum returns the canonical SHA-256 hex digest of every
@@ -909,19 +915,7 @@ func redactBackupSecrets(data []byte) ([]byte, error) {
 		if server.Kind != yaml.MappingNode {
 			return nil, errors.New("secrets.yml server section must be a mapping")
 		}
-		blankYAMLValue(yamlMappingValue(server, "token"))
-		legacyBackup := yamlMappingValue(server, "backup")
-		if legacyBackup != nil {
-			if legacyBackup.Kind != yaml.MappingNode {
-				return nil, errors.New("secrets.yml server.backup section must be a mapping")
-			}
-			blankYAMLValue(yamlMappingValue(legacyBackup, "encryption_password"))
-			legacyEncryption := yamlMappingValue(legacyBackup, "encryption")
-			if legacyEncryption != nil && legacyEncryption.Kind == yaml.MappingNode {
-				blankYAMLValue(yamlMappingValue(legacyEncryption, "password"))
-				blankYAMLValue(yamlMappingValue(legacyEncryption, "encryption_password"))
-			}
-		}
+		blankYAMLValue(yamlMappingValue(server, "operator_token"))
 	}
 	backup := yamlMappingValue(root, "backup")
 	if backup != nil {
@@ -1107,7 +1101,7 @@ func restoreBackupOperatorToken(configDir, token string) error {
 	} else if server.Kind != yaml.MappingNode {
 		return errors.New("extracted secrets.yml server section must be a mapping")
 	}
-	setYAMLMappingValue(server, "token", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: token})
+	setYAMLMappingValue(server, "operator_token", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: token})
 	var output bytes.Buffer
 	encoder := yaml.NewEncoder(&output)
 	encoder.SetIndent(2)
@@ -1167,7 +1161,9 @@ func buildBackupArchive(manifest map[string]interface{}, layout backupArchiveLay
 }
 
 func buildBackupArchiveFromFiles(manifest map[string]interface{}, layout backupArchiveLayout, files []backupFileRecord) ([]byte, error) {
-	ensureBackupSourceDriver(manifest, layout)
+	if err := ensureBackupSourceDriver(manifest, layout); err != nil {
+		return nil, err
+	}
 	checksum := checksumBackupFiles(files)
 	manifest["sha256"] = checksum
 	manifest["type"] = "full"
@@ -1181,7 +1177,9 @@ func buildBackupArchiveFromFiles(manifest map[string]interface{}, layout backupA
 }
 
 func buildIncrementalBackupArchiveFromFiles(manifest map[string]interface{}, current []backupFileRecord, baseArchiveBytes []byte, baseName, baseSHA256 string, layout backupArchiveLayout) ([]byte, error) {
-	ensureBackupSourceDriver(manifest, layout)
+	if err := ensureBackupSourceDriver(manifest, layout); err != nil {
+		return nil, err
+	}
 	baseManifest, err := readBackupManifest(baseArchiveBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read base manifest: %w", err)
@@ -1291,12 +1289,6 @@ func parseBackupFileManifest(value interface{}) ([]backupFileRecord, error) {
 			if value != float64(mtime) {
 				return nil, fmt.Errorf("invalid mtime for %q", path)
 			}
-		case string:
-			legacyTime, err := time.Parse(time.RFC3339Nano, value)
-			if err != nil {
-				return nil, fmt.Errorf("invalid mtime for %q", path)
-			}
-			mtime = legacyTime.Unix()
 		default:
 			return nil, fmt.Errorf("invalid mtime for %q", path)
 		}
@@ -1515,6 +1507,18 @@ func validateCombinedBackupLimits(archives [][]byte, limits BackupRestoreLimits)
 	}
 	if limits.MaxRatio > 0 && compressed > 0 && float64(expanded)/float64(compressed) > float64(limits.MaxRatio) {
 		return fmt.Errorf("archive compression ratio exceeds limit %d", limits.MaxRatio)
+	}
+	return nil
+}
+
+func extractBackupArchivesWithLimits(archives [][]byte, destDir string, limits BackupRestoreLimits) error {
+	if err := validateCombinedBackupLimits(archives, limits); err != nil {
+		return err
+	}
+	for _, archive := range archives {
+		if err := extractBackupArchiveWithLimits(archive, destDir, limits); err != nil {
+			return err
+		}
 	}
 	return nil
 }

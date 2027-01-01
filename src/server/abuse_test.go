@@ -126,14 +126,14 @@ func TestIPBlockReleaseAuditEvents(t *testing.T) {
 		t.Fatalf("read audit.log: %v", err)
 	}
 	for _, expected := range []string{
-		`"event":"security.ip_unblocked"`,
+		`"event_code":"security.ip_unblocked"`,
 		`"source":"scheduler"`,
 		`"source":"config_file"`,
 		`"ip":"192.0.2.10"`,
 		`"ip":"192.0.2.11"`,
 		`"reason":"expired"`,
 		`"reason":"allowlisted"`,
-		`"actor":{"type":"system"}`,
+		`"actor":{"user":{"type":"system"}}`,
 	} {
 		if !strings.Contains(string(data), expected) {
 			t.Errorf("audit log missing %q: %s", expected, data)

@@ -67,8 +67,8 @@ func currentTerminalSize() terminal.TerminalSize {
 	return terminal.GetTerminalSize()
 }
 
-// Print writes a complete banner once while holding the shared console lock.
-func Print(b Banner) {
+// PrintBanner writes a complete banner once while holding the shared console lock.
+func PrintBanner(b Banner) {
 	output := Render(b)
 	applog.ConsoleMu.Lock()
 	defer applog.ConsoleMu.Unlock()

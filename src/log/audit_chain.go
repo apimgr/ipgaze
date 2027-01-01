@@ -3,7 +3,6 @@ package log
 import (
 	"bufio"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,10 +11,6 @@ import (
 )
 
 const emptyAuditHash = "0000000000000000000000000000000000000000000000000000000000000000"
-
-type auditChainLine struct {
-	Prev string `json:"prev"`
-}
 
 type auditChainBreak struct {
 	filename string
@@ -88,14 +83,13 @@ func verifyAuditChainStatus(logDir, path, filename, expectedLastHash string) (in
 	for scanner.Scan() {
 		lineNumber++
 		line := append([]byte(nil), scanner.Bytes()...)
-		var entry auditChainLine
-		decodeErr := json.Unmarshal(line, &entry)
-		if decodeErr != nil || entry.Prev != previous {
+		entryPrev := auditRecordPrev(line)
+		if entryPrev == "" || entryPrev != previous {
 			if lineNumber == 1 {
-				if decodeErr == nil && !anchorExists && entry.Prev != emptyAuditHash {
+				if !anchorExists && entryPrev != emptyAuditHash {
 					return lineNumber, "anchor_missing"
 				}
-				if decodeErr == nil && anchorExists {
+				if anchorExists {
 					return lineNumber, "anchor_mismatch"
 				}
 			}

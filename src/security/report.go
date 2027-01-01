@@ -12,8 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,11 +22,8 @@ import (
 
 const securityIDWindow = int64(48 * time.Hour / time.Second)
 
-const legacySecurityCreditPrefix = "enc:v1:"
-
 const (
-	securityThanksMigrationTimeout = 5 * time.Minute
-	reportReencryptionTimeout      = 30 * time.Second
+	reportReencryptionTimeout = 30 * time.Second
 )
 
 // SecurityID returns the rotating security.txt token for the current 48-hour
@@ -148,18 +143,11 @@ type SecurityReportMetadata struct {
 	AccessTokenHash string
 }
 
-// SecurityReportTimestamp converts canonical timestamps and legacy Unix-second
-// values to UTC without changing the stored column representation.
+// SecurityReportTimestamp converts supported SQL timestamp values to UTC.
 func SecurityReportTimestamp(value any) (time.Time, error) {
 	switch typed := value.(type) {
 	case time.Time:
 		return typed.UTC(), nil
-	case int64:
-		return time.Unix(typed, 0).UTC(), nil
-	case int32:
-		return time.Unix(int64(typed), 0).UTC(), nil
-	case int:
-		return time.Unix(int64(typed), 0).UTC(), nil
 	case []byte:
 		return parseSecurityReportTimestamp(string(typed))
 	case string:
@@ -177,49 +165,7 @@ func parseSecurityReportTimestamp(value string) (time.Time, error) {
 			return parsed.UTC(), nil
 		}
 	}
-	if unixSeconds, err := strconv.ParseInt(value, 10, 64); err == nil {
-		return time.Unix(unixSeconds, 0).UTC(), nil
-	}
 	return time.Time{}, fmt.Errorf("security: invalid report timestamp %q", value)
-}
-
-func timestampValueForExistingColumn(now time.Time, previous any) any {
-	switch value := previous.(type) {
-	case int64, int32, int:
-		return now.UTC().Unix()
-	case []byte:
-		if _, err := strconv.ParseInt(string(value), 10, 64); err == nil {
-			return now.UTC().Unix()
-		}
-	case string:
-		if _, err := strconv.ParseInt(value, 10, 64); err == nil {
-			return now.UTC().Unix()
-		}
-	}
-	return now.UTC()
-}
-
-// DecodeLegacySecurityCredit converts values written by the prior encrypted
-// credit format to the plaintext credit_name required by the current spec.
-func DecodeLegacySecurityCredit(secret []byte, stored string) (string, error) {
-	if !strings.HasPrefix(stored, legacySecurityCreditPrefix) {
-		return stored, nil
-	}
-	if len(secret) != 32 {
-		return "", errors.New("security: legacy researcher credit key is unavailable")
-	}
-	ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, legacySecurityCreditPrefix))
-	if err != nil {
-		return "", fmt.Errorf("security: decode legacy researcher credit: %w", err)
-	}
-	plaintext, err := DecryptWithSecret(secret, ciphertext, "security-report-credit")
-	if err != nil {
-		return "", fmt.Errorf("security: decrypt legacy researcher credit: %w", err)
-	}
-	if !utf8.Valid(plaintext) {
-		return "", errors.New("security: legacy researcher credit is not valid UTF-8")
-	}
-	return strings.TrimSpace(string(plaintext)), nil
 }
 
 // StoreSecurityReport stores encrypted report content and non-identifying
@@ -470,18 +416,17 @@ func ReencryptSecurityReportsTx(ctx context.Context, tx *sql.Tx, oldKey, newKey 
 	return nil
 }
 
-// RotateEncryptionKeyData atomically records the wrapped previous key and
-// re-encrypts all database values that use the server AES key. Re-running it
-// with the same staged key is safe after an interrupted file activation.
+// RotateEncryptionKeyData records the wrapped previous key before re-encrypting
+// dependent values in resumable batches. Re-running it with the same staged
+// key is safe after an interrupted file activation.
 func RotateEncryptionKeyData(db *dbstore.Store, oldKey, newKey []byte, now time.Time) error {
 	if db == nil || len(oldKey) != 32 || len(newKey) != 32 {
 		return errors.New("security: invalid encryption key rotation input")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), reportReencryptionTimeout)
-	defer cancel()
 	until := now.UTC().Add(30 * 24 * time.Hour).Format(time.RFC3339Nano)
 	updatedAt := now.UTC().Format(time.RFC3339Nano)
-	return db.Write(ctx, func(tx *sql.Tx) error {
+	ctx, cancel := context.WithTimeout(context.Background(), reportReencryptionTimeout)
+	err := db.Write(ctx, func(tx *sql.Tx) error {
 		var previousEncoded string
 		previousErr := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = 'encryption_key_previous'`).Scan(&previousEncoded)
 		if previousErr != nil && !errors.Is(previousErr, sql.ErrNoRows) {
@@ -524,52 +469,116 @@ func RotateEncryptionKeyData(db *dbstore.Store, oldKey, newKey []byte, now time.
 				return fmt.Errorf("security: save previous encryption key expiry: %w", err)
 			}
 		}
-		if err := ReencryptSecurityReportsTx(ctx, tx, oldKey, newKey); err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT `+db.APITokenIDColumn()+`, token_enc FROM api_tokens`)
-		if err != nil {
-			return fmt.Errorf("security: read owner tokens for key rotation: %w", err)
-		}
-		type tokenRecord struct{ id, ciphertext string }
-		var tokens []tokenRecord
-		for rows.Next() {
-			var token tokenRecord
-			if err := rows.Scan(&token.id, &token.ciphertext); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("security: scan owner token for key rotation: %w", err)
-			}
-			tokens = append(tokens, token)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("security: iterate owner tokens for key rotation: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("security: close owner tokens for key rotation: %w", err)
-		}
-		for _, token := range tokens {
-			ciphertext, err := base64.StdEncoding.DecodeString(token.ciphertext)
-			if err != nil {
-				return fmt.Errorf("security: decode owner token %s during key rotation: %w", token.id, err)
-			}
-			plain, err := DecryptWithSecret(oldKey, ciphertext, "api_tokens")
-			if err != nil {
-				if _, nextErr := DecryptWithSecret(newKey, ciphertext, "api_tokens"); nextErr != nil {
-					return fmt.Errorf("security: decrypt owner token %s during key rotation: %w", token.id, nextErr)
-				}
-				continue
-			}
-			reencrypted, err := EncryptWithSecret(newKey, plain, "api_tokens")
-			if err != nil {
-				return fmt.Errorf("security: encrypt owner token %s during key rotation: %w", token.id, err)
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_enc = ? WHERE `+db.APITokenIDColumn()+` = ?`, base64.StdEncoding.EncodeToString(reencrypted), token.id); err != nil {
-				return fmt.Errorf("security: update owner token %s during key rotation: %w", token.id, err)
-			}
-		}
 		return nil
 	})
+	cancel()
+	if err != nil {
+		return err
+	}
+	for _, column := range []struct {
+		table, name, purpose string
+		base64Encoded        bool
+	}{
+		{table: "security_reports", name: "body_enc", purpose: "security-reports"},
+		{table: "security_reports", name: "contact_enc", purpose: "security-report-contact"},
+		{table: "api_tokens", name: "token_enc", purpose: "api_tokens", base64Encoded: true},
+	} {
+		idColumn := "id"
+		if column.table == "security_reports" {
+			idColumn = "tracking_id"
+		}
+		if err := reencryptColumnInBatches(db, column.table, idColumn, column.name, column.purpose, column.base64Encoded, oldKey, newKey); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const encryptionRotationBatchSize = 500
+
+type encryptionRotationRow struct {
+	id         string
+	ciphertext []byte
+}
+
+func reencryptColumnInBatches(db *dbstore.Store, table, idColumn, column, purpose string, base64Encoded bool, oldKey, newKey []byte) error {
+	lastID := ""
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), reportReencryptionTimeout)
+		count := 0
+		nextID := lastID
+		err := db.Write(ctx, func(tx *sql.Tx) error {
+			query := fmt.Sprintf(`SELECT %s, %s FROM %s WHERE %s > ?`, idColumn, column, table, idColumn)
+			if table == "security_reports" && column == "body_enc" {
+				query += " AND body_alg = 'aes-256-gcm'"
+			}
+			if table == "security_reports" && column == "contact_enc" {
+				query += " AND contact_enc IS NOT NULL"
+			}
+			query += fmt.Sprintf(" ORDER BY %s LIMIT 500", idColumn)
+			rows, err := tx.QueryContext(ctx, query, lastID)
+			if err != nil {
+				return fmt.Errorf("security: read %s for key rotation: %w", column, err)
+			}
+			batch := make([]encryptionRotationRow, 0, encryptionRotationBatchSize)
+			for rows.Next() {
+				var row encryptionRotationRow
+				if err := rows.Scan(&row.id, &row.ciphertext); err != nil {
+					_ = rows.Close()
+					return fmt.Errorf("security: scan %s for key rotation: %w", column, err)
+				}
+				batch = append(batch, row)
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("security: iterate %s for key rotation: %w", column, err)
+			}
+			if err := rows.Close(); err != nil {
+				return fmt.Errorf("security: close %s for key rotation: %w", column, err)
+			}
+			for _, row := range batch {
+				ciphertext := row.ciphertext
+				if base64Encoded {
+					ciphertext, err = base64.StdEncoding.DecodeString(string(ciphertext))
+					if err != nil {
+						return fmt.Errorf("security: decode %s %s during key rotation: %w", table, row.id, err)
+					}
+				}
+				plain, decryptErr := DecryptWithSecret(oldKey, ciphertext, purpose)
+				if decryptErr != nil {
+					if _, nextErr := DecryptWithSecret(newKey, ciphertext, purpose); nextErr != nil {
+						return fmt.Errorf("security: decrypt %s %s during key rotation: %w", table, row.id, nextErr)
+					}
+					continue
+				}
+				reencrypted, err := EncryptWithSecret(newKey, plain, purpose)
+				if err != nil {
+					return fmt.Errorf("security: encrypt %s %s during key rotation: %w", table, row.id, err)
+				}
+				var stored any = reencrypted
+				if base64Encoded {
+					stored = base64.StdEncoding.EncodeToString(reencrypted)
+				}
+				if _, err := tx.ExecContext(ctx, fmt.Sprintf("UPDATE %s SET %s = ? WHERE %s = ?", table, column, idColumn), stored, row.id); err != nil {
+					return fmt.Errorf("security: update %s %s during key rotation: %w", table, row.id, err)
+				}
+			}
+			count = len(batch)
+			if count > 0 {
+				nextID = batch[count-1].id
+			}
+			return nil
+		})
+		cancel()
+		if err != nil {
+			return err
+		}
+		lastID = nextID
+		if count < encryptionRotationBatchSize {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // HasPreviousEncryptionKey reports whether a prior rotation remains within its
@@ -673,8 +682,8 @@ func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 	var oldStatus, oldComment, oldSeverity string
 	var oldCVE sql.NullString
 	var oldDisclosure sql.NullString
-	var closedValue, oldUpdated any
-	if err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(researcher_comment, ''), strftime('%Y-%m-%d', disclosure_date), closed_at, cve_id, severity, updated_at FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&oldStatus, &oldComment, &oldDisclosure, &closedValue, &oldCVE, &oldSeverity, &oldUpdated); err != nil {
+	var closedValue any
+	if err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(researcher_comment, ''), strftime('%Y-%m-%d', disclosure_date), closed_at, cve_id, severity FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&oldStatus, &oldComment, &oldDisclosure, &closedValue, &oldCVE, &oldSeverity); err != nil {
 		return "", "", fmt.Errorf("security: load report for update: %w", err)
 	}
 	newStatus := oldStatus
@@ -715,10 +724,10 @@ func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 	closedAt := closedValue
 	if newStatus == "disclosed" || newStatus == "wont_fix" {
 		if closedAt == nil {
-			closedAt = timestampValueForExistingColumn(now, oldUpdated)
+			closedAt = now.UTC()
 		}
 	}
-	updatedAt := timestampValueForExistingColumn(now, oldUpdated)
+	updatedAt := now.UTC()
 	result, err := tx.ExecContext(ctx, `UPDATE security_reports SET status = ?, researcher_comment = ?, disclosure_date = ?, closed_at = ?, cve_id = ?, severity = ?, updated_at = ?
 		WHERE tracking_id = ? AND status = ? AND COALESCE(researcher_comment, '') = ?
 		AND COALESCE(strftime('%Y-%m-%d', disclosure_date), '') = ?
@@ -781,62 +790,6 @@ func insertSecurityThanksTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 		return fmt.Errorf("security: store acknowledgment: %w", err)
 	}
 	return nil
-}
-
-// MigrateSecurityThanks copies existing disclosed opt-in credits into the
-// retention-independent public acknowledgment table.
-func MigrateSecurityThanks(db *dbstore.Store) error {
-	if db == nil {
-		return errors.New("security: acknowledgment database unavailable")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), securityThanksMigrationTimeout)
-	defer cancel()
-	return db.Write(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, "SELECT r.tracking_id, COALESCE(r.closed_at, r.created_at) "+
-			"FROM security_reports r LEFT JOIN security_thanks t ON t.tracking_id = r.tracking_id "+
-			"WHERE r.status = 'disclosed' AND r.credit_pref <> 'no' AND t.tracking_id IS NULL")
-		if err != nil {
-			return fmt.Errorf("security: find legacy acknowledgments: %w", err)
-		}
-		type legacyEntry struct {
-			trackingID string
-			disclosed  time.Time
-		}
-		var entries []legacyEntry
-		for rows.Next() {
-			var entry legacyEntry
-			var timestamp any
-			if err := rows.Scan(&entry.trackingID, &timestamp); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("security: read legacy acknowledgment: %w", err)
-			}
-			entry.disclosed, err = SecurityReportTimestamp(timestamp)
-			if err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("security: parse legacy acknowledgment time for %s: %w", entry.trackingID, err)
-			}
-			entries = append(entries, entry)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("security: iterate legacy acknowledgments: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("security: close legacy acknowledgments: %w", err)
-		}
-		sort.Slice(entries, func(i, j int) bool {
-			if entries[i].disclosed.Equal(entries[j].disclosed) {
-				return entries[i].trackingID < entries[j].trackingID
-			}
-			return entries[i].disclosed.Before(entries[j].disclosed)
-		})
-		for _, entry := range entries {
-			if err := insertSecurityThanksTx(ctx, tx, entry.trackingID, entry.disclosed.UTC()); err != nil {
-				return fmt.Errorf("security: migrate acknowledgment %s: %w", entry.trackingID, err)
-			}
-		}
-		return nil
-	})
 }
 
 var cveIDPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)

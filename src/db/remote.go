@@ -247,7 +247,7 @@ func mysqlDatabaseDSN(cfg *config.DatabaseConfig, port string, queryParams ...ur
 	if mode == "disable" {
 		mysqlCfg.TLSConfig = "false"
 	} else if mode != "require" && mode != "prefer" && mode != "verify-ca" && mode != "verify-full" {
-		return "", fmt.Errorf("db.sslmode %q is not supported by MySQL/MariaDB", mode)
+		return "", fmt.Errorf("db.tls.mode %q is not supported by MySQL/MariaDB", mode)
 	} else if mode == "prefer" && cfg.SSLCA == "" && cfg.SSLCert == "" && cfg.SSLKey == "" {
 		mysqlCfg.TLSConfig = "preferred"
 	} else if mode == "require" && cfg.SSLCA == "" && cfg.SSLCert == "" && cfg.SSLKey == "" {
@@ -339,7 +339,8 @@ func databaseTLSConfig(cfg *config.DatabaseConfig, serverName, mode string) (*tl
 	result := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: serverName}
 	if mode == "require" || mode == "verify-ca" {
 		// AI.md PART 8/PART 10 defines require as encryption without certificate verification.
-		result.InsecureSkipVerify = true //nolint:gosec
+		//nolint:gosec
+		result.InsecureSkipVerify = true
 	}
 	if cfg.SSLCA != "" {
 		caPath, err := databaseTLSPath(cfg.SSLCA)
@@ -348,14 +349,14 @@ func databaseTLSConfig(cfg *config.DatabaseConfig, serverName, mode string) (*tl
 		}
 		caBytes, err := os.ReadFile(caPath)
 		if err != nil {
-			return nil, fmt.Errorf("db.ssl_ca: cannot read configured certificate file")
+			return nil, fmt.Errorf("db.tls.ca: cannot read configured certificate file")
 		}
 		roots, err := x509.SystemCertPool()
 		if err != nil || roots == nil {
 			roots = x509.NewCertPool()
 		}
 		if !roots.AppendCertsFromPEM(caBytes) {
-			return nil, errors.New("db.ssl_ca: configured file contains no CA certificates")
+			return nil, errors.New("db.tls.ca: configured file contains no CA certificates")
 		}
 		result.RootCAs = roots
 	}
@@ -377,7 +378,7 @@ func databaseTLSConfig(cfg *config.DatabaseConfig, serverName, mode string) (*tl
 	}
 	if cfg.SSLCert != "" || cfg.SSLKey != "" {
 		if cfg.SSLCert == "" || cfg.SSLKey == "" {
-			return nil, errors.New("db.ssl_cert and db.ssl_key must be configured together")
+			return nil, errors.New("db.tls.cert and db.tls.key must be configured together")
 		}
 		certPath, err := databaseTLSPath(cfg.SSLCert)
 		if err != nil {
@@ -389,7 +390,7 @@ func databaseTLSConfig(cfg *config.DatabaseConfig, serverName, mode string) (*tl
 		}
 		certificate, err := tls.LoadX509KeyPair(certPath, keyPath)
 		if err != nil {
-			return nil, fmt.Errorf("db.ssl_cert/db.ssl_key: cannot load configured client certificate")
+			return nil, fmt.Errorf("db.tls.cert/db.tls.key: cannot load configured client certificate")
 		}
 		result.Certificates = []tls.Certificate{certificate}
 	}
@@ -487,7 +488,7 @@ func buildDatabaseURL(scheme, host, port, name, username, password, sslMode, ca,
 		}
 	} else {
 		if (cert == "") != (key == "") {
-			return "", errors.New("db.ssl_cert and db.ssl_key must be configured together")
+			return "", errors.New("db.tls.cert and db.tls.key must be configured together")
 		}
 		if cert != "" {
 			if _, err := databaseTLSPath(cert); err != nil {
@@ -522,7 +523,7 @@ func buildDatabaseURL(scheme, host, port, name, username, password, sslMode, ca,
 			q.Set("encrypt", "true")
 			q.Set("trustservercertificate", "false")
 		default:
-			return "", fmt.Errorf("unsupported db.sslmode %q", mode)
+			return "", fmt.Errorf("unsupported db.tls.mode %q", mode)
 		}
 		if ca != "" {
 			caPath, err := databaseTLSPath(ca)

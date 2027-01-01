@@ -32,6 +32,17 @@ func TestResolveOwnedPathResolvesMissingChildUnderLinkedParent(t *testing.T) {
 	}
 }
 
+func TestGetPlatformDirectoriesIgnoresEnvironmentOverrides(t *testing.T) {
+	t.Setenv("CONFIG_DIR", filepath.Join(t.TempDir(), "external-config"))
+	t.Setenv("DATA_DIR", filepath.Join(t.TempDir(), "external-data"))
+	t.Setenv("DATABASE_DIR", filepath.Join(t.TempDir(), "external-database"))
+
+	dirs := GetPlatformDirectories("platform-test")
+	if strings.Contains(dirs.Config, "external-config") || strings.Contains(dirs.Data, "external-data") || strings.Contains(dirs.DB, "external-database") {
+		t.Fatalf("platform directories applied environment overrides: %+v", dirs)
+	}
+}
+
 func TestResolveDirectoriesCachesAppLinkTarget(t *testing.T) {
 	root := t.TempDir()
 	firstTarget := filepath.Join(root, "first")
@@ -260,30 +271,6 @@ func TestGetDefaultDirs_ContainsProjectName(t *testing.T) {
 	for _, d := range []string{configDir, dataDir, logsDir} {
 		if !strings.Contains(d, "myapp") {
 			t.Errorf("expected path to contain 'myapp', got %q", d)
-		}
-	}
-}
-
-func TestGetDefaultDirsLegacy_NonEmpty(t *testing.T) {
-	configDir, dataDir, logsDir := GetDefaultDirsLegacy("myapp")
-	if configDir == "" {
-		t.Error("configDir is empty")
-	}
-	if dataDir == "" {
-		t.Error("dataDir is empty")
-	}
-	if logsDir == "" {
-		t.Error("logsDir is empty")
-	}
-}
-
-func TestGetDefaultDirsLegacy_ContainsProjectName(t *testing.T) {
-	configDir, dataDir, logsDir := GetDefaultDirsLegacy("myapp")
-	// GetDefaultDirsLegacy does not check container env, so paths always
-	// include the project name regardless of environment.
-	for _, d := range []string{configDir, dataDir, logsDir} {
-		if !strings.Contains(d, "myapp") {
-			t.Errorf("expected legacy path to contain 'myapp', got %q", d)
 		}
 	}
 }
@@ -821,7 +808,8 @@ func TestEnsureDirs_SecondDirError(t *testing.T) {
 	}
 
 	cfg := filepath.Join(base, "config")
-	data := filepath.Join(blocker, "sub") // will fail - blocker is a file
+	// will fail - blocker is a file
+	data := filepath.Join(blocker, "sub")
 	logs := filepath.Join(base, "logs")
 
 	if err := EnsureDirs(cfg, data, logs); err == nil {
@@ -839,7 +827,8 @@ func TestEnsureDirs_ThirdDirError(t *testing.T) {
 
 	cfg := filepath.Join(base, "config")
 	data := filepath.Join(base, "data")
-	logs := filepath.Join(blocker, "sub") // will fail - blocker is a file
+	// will fail - blocker is a file
+	logs := filepath.Join(blocker, "sub")
 
 	if err := EnsureDirs(cfg, data, logs); err == nil {
 		t.Error("EnsureDirs should return error when third dir creation fails")
@@ -951,25 +940,6 @@ func TestGetFullDirs_NonContainerNonRootIgnoresXDG(t *testing.T) {
 	}
 	if want := filepath.Join(base, ".local", "share", "apimgr", "xdgapp"); dirs.Data != want {
 		t.Errorf("data path = %q, want fixed home path %q", dirs.Data, want)
-	}
-}
-
-func TestGetDefaultDirsLegacy_NonRoot(t *testing.T) {
-	testForceNonRoot = true
-	defer func() { testForceNonRoot = false }()
-
-	t.Setenv("HOME", "/home/testuser")
-	t.Setenv("XDG_CONFIG_HOME", "")
-	t.Setenv("XDG_DATA_HOME", "")
-
-	configDir, dataDir, logsDir := GetDefaultDirsLegacy("myapp")
-	if configDir == "" || dataDir == "" || logsDir == "" {
-		t.Error("GetDefaultDirsLegacy(non-root) returned empty paths")
-	}
-	for _, d := range []string{configDir, dataDir, logsDir} {
-		if !strings.Contains(d, "myapp") {
-			t.Errorf("non-root legacy path %q does not contain 'myapp'", d)
-		}
 	}
 }
 
@@ -1088,97 +1058,6 @@ func TestUserDirs_Windows_NoEnv(t *testing.T) {
 	cfg, _, _, _, _, _, _, _, _ := userDirs("windows", "myapp", "C:\\Users\\user")
 	if !strings.Contains(cfg, "AppData") {
 		t.Errorf("userDirs(windows, no env) config = %q, want AppData fallback", cfg)
-	}
-}
-
-func TestRootDirsLegacy_Linux(t *testing.T) {
-	cfg, data, logs := rootDirsLegacy("linux", "myapp")
-	if !strings.Contains(cfg, "myapp") || !strings.Contains(data, "myapp") || !strings.Contains(logs, "myapp") {
-		t.Errorf("rootDirsLegacy(linux): cfg=%q data=%q logs=%q", cfg, data, logs)
-	}
-}
-
-func TestRootDirsLegacy_Windows(t *testing.T) {
-	t.Setenv("ProgramData", "C:\\ProgramData")
-	cfg, data, logs := rootDirsLegacy("windows", "myapp")
-	if !strings.Contains(cfg, "myapp") || !strings.Contains(data, "myapp") || !strings.Contains(logs, "myapp") {
-		t.Errorf("rootDirsLegacy(windows): cfg=%q data=%q logs=%q", cfg, data, logs)
-	}
-}
-
-func TestRootDirsLegacy_Windows_NoProgramData(t *testing.T) {
-	t.Setenv("ProgramData", "")
-	cfg, _, _ := rootDirsLegacy("windows", "myapp")
-	if !strings.Contains(cfg, "ProgramData") {
-		t.Errorf("rootDirsLegacy(windows, no ProgramData) = %q, want default path", cfg)
-	}
-}
-
-func TestUserDirsLegacy_Linux(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", "")
-	t.Setenv("XDG_DATA_HOME", "")
-	cfg, data, logs := userDirsLegacy("linux", "myapp", "/home/user")
-	if !strings.Contains(cfg, "myapp") || !strings.Contains(data, "myapp") || !strings.Contains(logs, "myapp") {
-		t.Errorf("userDirsLegacy(linux): cfg=%q data=%q logs=%q", cfg, data, logs)
-	}
-}
-
-func TestUserDirsLegacy_LinuxIgnoresXDG(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", "/xdg/cfg")
-	t.Setenv("XDG_DATA_HOME", "/xdg/data")
-	cfg, data, _ := userDirsLegacy("linux", "myapp", "/home/user")
-	if want := filepath.Join("/home/user", ".config", "apimgr", "myapp"); cfg != want {
-		t.Errorf("userDirsLegacy(linux) cfg = %q, want %q", cfg, want)
-	}
-	if want := filepath.Join("/home/user", ".local", "share", "apimgr", "myapp"); data != want {
-		t.Errorf("userDirsLegacy(linux) data = %q, want %q", data, want)
-	}
-}
-
-func TestUserDirsLegacy_Darwin(t *testing.T) {
-	cfg, data, logs := userDirsLegacy("darwin", "myapp", "/Users/user")
-	if !strings.Contains(cfg, "myapp") || !strings.Contains(data, "myapp") || !strings.Contains(logs, "myapp") {
-		t.Errorf("userDirsLegacy(darwin): cfg=%q data=%q logs=%q", cfg, data, logs)
-	}
-}
-
-func TestUserDirsLegacy_Windows(t *testing.T) {
-	t.Setenv("APPDATA", "C:\\Users\\user\\AppData\\Roaming")
-	t.Setenv("LOCALAPPDATA", "C:\\Users\\user\\AppData\\Local")
-	cfg, data, logs := userDirsLegacy("windows", "myapp", "C:\\Users\\user")
-	if !strings.Contains(cfg, "myapp") || !strings.Contains(data, "myapp") || !strings.Contains(logs, "myapp") {
-		t.Errorf("userDirsLegacy(windows): cfg=%q data=%q logs=%q", cfg, data, logs)
-	}
-}
-
-func TestUserDirsLegacy_Windows_NoEnv(t *testing.T) {
-	t.Setenv("APPDATA", "")
-	t.Setenv("LOCALAPPDATA", "")
-	cfg, _, _ := userDirsLegacy("windows", "myapp", "C:\\Users\\user")
-	if !strings.Contains(cfg, "AppData") {
-		t.Errorf("userDirsLegacy(windows, no env) = %q, want AppData fallback", cfg)
-	}
-}
-
-func TestGetDefaultDirsLegacy_NonRootIgnoresXDG(t *testing.T) {
-	testForceNonRoot = true
-	defer func() { testForceNonRoot = false }()
-
-	base := newTempProjectDir(t)
-	t.Setenv("HOME", base)
-
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "cfg"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "share"))
-
-	configDir, dataDir, logsDir := GetDefaultDirsLegacy("legacyapp")
-	if want := filepath.Join(base, ".config", "apimgr", "legacyapp"); configDir != want {
-		t.Errorf("legacy config path = %q, want %q", configDir, want)
-	}
-	if want := filepath.Join(base, ".local", "share", "apimgr", "legacyapp"); dataDir != want {
-		t.Errorf("legacy data path = %q, want %q", dataDir, want)
-	}
-	if !strings.Contains(logsDir, "legacyapp") {
-		t.Errorf("XDG legacy logs path %q does not contain project name", logsDir)
 	}
 }
 

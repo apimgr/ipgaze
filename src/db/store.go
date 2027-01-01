@@ -36,16 +36,16 @@ var ErrOfflineReadOnly = errors.New("db: remote database is unavailable; cache m
 var ErrDatabaseSync = errors.New("db: mirror recovery is synchronizing")
 
 var memoryDatabaseID atomic.Uint64
-var schemaMigrationDegraded atomic.Bool
+var schemaUpdateDegraded atomic.Bool
 
-// SchemaMigrationDegraded reports whether a non-duplicate column addition
+// SchemaUpdateDegraded reports whether a non-duplicate column addition
 // failed during startup schema reconciliation.
-func SchemaMigrationDegraded() bool {
-	return schemaMigrationDegraded.Load()
+func SchemaUpdateDegraded() bool {
+	return schemaUpdateDegraded.Load()
 }
 
-func markSchemaMigrationDegraded() {
-	schemaMigrationDegraded.Store(true)
+func markSchemaUpdateDegraded() {
+	schemaUpdateDegraded.Store(true)
 }
 
 // Store owns the database handles. Application code uses its read and write
@@ -54,10 +54,10 @@ type Store struct {
 	readDB         *sql.DB
 	writeDB        *sql.DB
 	remoteDB       bool
+	readOnly       bool
 	driver         string
 	memory         bool
 	path           string
-	tokenIDColumn  string
 	usageMu        sync.Mutex
 	usageLastToken map[string]time.Time
 	usageLastOwner map[string]time.Time
@@ -69,15 +69,6 @@ type Store struct {
 	anomaly        atomic.Bool
 	anomalyMu      sync.RWMutex
 	anomalyHandler func(error)
-}
-
-// APITokenIDColumn returns the stable public identifier column for token rows.
-// Legacy databases retain their integer primary key and use public_id instead.
-func (s *Store) APITokenIDColumn() string {
-	if s != nil && s.tokenIDColumn == "public_id" {
-		return "public_id"
-	}
-	return "id"
 }
 
 // OpenSQLite opens a SQLite store with the default reader pool configuration.
@@ -477,8 +468,8 @@ func (s *Store) writeBulk(ctx context.Context, fn func(*sql.Tx) error) error {
 	return s.writeWithTimeout(ctx, fn, s.bulkWriteTimeout())
 }
 
-func (s *Store) writeMigration(ctx context.Context, fn func(*sql.Tx) error) error {
-	return s.writeWithTimeout(ctx, fn, s.migrationWriteTimeout())
+func (s *Store) writeWithDatabaseTimeout(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.writeWithTimeout(ctx, fn, s.databaseWriteTimeout())
 }
 
 func (s *Store) transactionWriteTimeout() time.Duration {
@@ -495,8 +486,8 @@ func (s *Store) bulkWriteTimeout() time.Duration {
 	return writeTimeout
 }
 
-func (s *Store) migrationWriteTimeout() time.Duration {
-	return migrationTimeout
+func (s *Store) databaseWriteTimeout() time.Duration {
+	return databaseOperationTimeout
 }
 
 func (s *Store) writeWithTimeout(ctx context.Context, fn func(*sql.Tx) error, timeout time.Duration) error {
@@ -779,7 +770,7 @@ func (s *Store) FlushHotCounters(ctx context.Context) error {
 	}
 	if err := s.Write(ctx, func(tx *sql.Tx) error {
 		for id, timestamp := range tokens {
-			if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE `+s.APITokenIDColumn()+` = ? AND (last_used_at IS NULL OR last_used_at < ? - 60)`, timestamp, id, timestamp); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ? - 60)`, timestamp, id, timestamp); err != nil {
 				return err
 			}
 		}
@@ -841,14 +832,14 @@ func (s *Store) CloseWithContext(ctx context.Context) error {
 	defer cancel()
 	s.closeOnce.Do(func() {
 		var usageErr error
-		if s.writeDB != nil {
+		if s.writeDB != nil && !s.readOnly {
 			usageErr = s.FlushHotCounters(phaseCtx)
 		}
 		if s.replica != nil {
 			s.replica.closeWithContext(phaseCtx)
 		}
 		var checkpointErr error
-		if !s.remoteDB && s.writeDB != nil {
+		if !s.remoteDB && !s.readOnly && s.writeDB != nil {
 			var busy, logFrames, checkpointed int
 			checkpointErr = s.writeDB.QueryRowContext(phaseCtx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed)
 			if checkpointErr == nil && busy != 0 {

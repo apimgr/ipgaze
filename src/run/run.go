@@ -63,6 +63,7 @@ import (
 	"github.com/apimgr/ipgaze/src/security"
 	"github.com/apimgr/ipgaze/src/server"
 	serverbanner "github.com/apimgr/ipgaze/src/server/banner"
+	servercache "github.com/apimgr/ipgaze/src/server/cache"
 	serverhandler "github.com/apimgr/ipgaze/src/server/handler"
 	smetrics "github.com/apimgr/ipgaze/src/server/metrics"
 	"github.com/apimgr/ipgaze/src/server/model"
@@ -190,21 +191,51 @@ func auditMirrorRetentionDays(cfg *config.AppConfig) (int, bool) {
 		minimumMonths = cfg.Compliance.MinimumAuditRetentionMonths()
 	}
 	keep = strings.ToLower(strings.TrimSpace(keep))
-	if keep == "forever" || keep == "always" {
+	if keep == "forever" {
 		return 0, true
 	}
 
 	days := 90
 	if len(keep) > 1 {
-		amount, err := strconv.Atoi(keep[:len(keep)-1])
+		unit := keep[len(keep)-1:]
+		amountText := keep[:len(keep)-1]
+		if strings.HasSuffix(keep, "mo") {
+			unit = "mo"
+			amountText = strings.TrimSuffix(keep, "mo")
+		}
+		amount, err := strconv.ParseInt(amountText, 10, 64)
 		if err == nil && amount > 0 {
-			switch keep[len(keep)-1] {
-			case 'd':
-				days = amount
-			case 'w':
-				days = amount * 7
-			case 'm':
-				days = amount * 30
+			maxDurationDays := int64(^uint64(0)>>1) / int64(24*time.Hour)
+			switch unit {
+			case "d":
+				if amount > maxDurationDays {
+					return 0, true
+				}
+				days = int(amount)
+			case "w":
+				if amount > maxDurationDays/7 {
+					return 0, true
+				}
+				days = int(amount * 7)
+			case "m":
+				ageDays := amount / 1440
+				if amount%1440 != 0 {
+					ageDays++
+				}
+				if ageDays > maxDurationDays {
+					return 0, true
+				}
+				days = int(ageDays)
+			case "mo":
+				if amount > maxDurationDays/30 {
+					return 0, true
+				}
+				days = int(amount * 30)
+			case "y":
+				if amount > maxDurationDays/365 {
+					return 0, true
+				}
+				days = int(amount * 365)
 			}
 		}
 	}
@@ -446,7 +477,7 @@ func checkEarlyPIDFile(configPath, pidPath string, serverStartup bool, goos stri
 	}
 	enabled, err := config.PeekServerPIDFile(configPath)
 	if err != nil {
-		log.Printf("Warning: could not read early server.pid setting: %v", err)
+		log.Printf("Warning: could not read early server.pid_file setting: %v", err)
 	}
 	return checkStartupPIDFile(pidPath, enabled, goos, inContainer)
 }
@@ -496,19 +527,15 @@ func removePIDFile(pidPath string) {
 	}
 }
 
-func runMain(ctx context.Context, runtimeCfg *Config) error {
-	var stagedStartup *startupState
-	if runtimeCfg != nil && runtimeCfg.deferStartupConfig {
-		prepared, err := prepareDeferredStartup(ctx, runtimeCfg)
-		if err != nil {
-			return err
-		}
-		if prepared.completed {
-			return nil
-		}
-		stagedStartup = prepared
-		runtimeCfg.startup = prepared
-		defer prepared.close()
+func runMain(ctx context.Context, runtimeCfg *ServerRuntimeConfig) error {
+	execution := &startupExecution{ctx: ctx, runtimeCfg: runtimeCfg}
+	return execution.run()
+}
+
+func runMainRuntime(ctx context.Context, runtimeCfg *ServerRuntimeConfig, stagedStartup *startupState, observeStartupStep func(string)) error {
+	if stagedStartup != nil {
+		runtimeCfg.startup = stagedStartup
+		defer stagedStartup.close()
 	}
 	dirs := paths.GetDirectories()
 	if stagedStartup != nil {
@@ -545,7 +572,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Handle --shell command
 	if *shellCmd != "" {
 		err := handleShellCommand(*shellCmd, binaryName, lang)
-		if ExitCode(err, 0) == exIoErr {
+		if ResolveExitCode(err, 0) == exIoErr {
 			writeStdoutFailure(os.Stderr, err)
 			os.Exit(exIoErr)
 		}
@@ -632,41 +659,50 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	resolvedLogDir := dirs.Logs
 	resolvedBackupDir := dirs.Backup
 
-	// Load configuration
-	configPath := filepath.Join(configDir, "server.yml")
-	cfg := runtimeCfg.App
-	if cfg == nil {
-		return fmt.Errorf("missing application configuration")
-	}
-	_, configuredBackupDir, backupPeekErr := config.PeekBackupDir(configPath)
-	if backupPeekErr != nil {
-		return &ExitCodeError{Code: exConfig, Err: fmt.Errorf("read backup.dir: %w", backupPeekErr)}
-	}
-	backupDirIsExplicit := configuredBackupDir || os.Getenv("BACKUP_DIR") != "" || backupDirFlag != nil && strings.TrimSpace(*backupDirFlag) != ""
-	backupTargets, backupLocationErr := loadBackupLocations(dirs.Backup, dataDirPath, filepath.Join(dataDirPath, "backup.state"), !backupDirIsExplicit)
-	if backupLocationErr != nil {
-		return &ExitCodeError{Code: exConfig, Err: backupLocationErr}
-	}
-	dirs.Backup = backupTargets.Primary
-	resolvedBackupDir = backupTargets.Primary
-	if serverStartup && stagedStartup == nil {
-		if err := checkStartupPIDFile(dirs.PID, cfg.Server.PIDFile, runtime.GOOS, paths.IsRunningInContainer()); err != nil {
-			return &ExitCodeError{Code: exGeneral, Err: err}
+	var cfg *config.AppConfig
+	var configPath string
+	var backupDirIsExplicit bool
+	var backupTargets *backupLocations
+	if err := runStartupOperation(ctx, startupStepRuntimeConfig, observeStartupStep, func(context.Context) error {
+		configPath = filepath.Join(configDir, "server.yml")
+		cfg = runtimeCfg.App
+		if cfg == nil {
+			return fmt.Errorf("missing application configuration")
 		}
+		_, configuredBackupDir, backupPeekErr := config.PeekBackupDir(configPath)
+		if backupPeekErr != nil {
+			return &ExitCodeError{Code: exConfig, Err: fmt.Errorf("read backup.dir: %w", backupPeekErr)}
+		}
+		backupDirIsExplicit = configuredBackupDir || os.Getenv("BACKUP_DIR") != "" || backupDirFlag != nil && strings.TrimSpace(*backupDirFlag) != ""
+		var backupLocationErr error
+		backupTargets, backupLocationErr = loadBackupLocations(dirs.Backup, dataDirPath, filepath.Join(dataDirPath, "backup.state"), !backupDirIsExplicit)
+		if backupLocationErr != nil {
+			return &ExitCodeError{Code: exConfig, Err: backupLocationErr}
+		}
+		dirs.Backup = backupTargets.Primary
+		resolvedBackupDir = backupTargets.Primary
+		if serverStartup && stagedStartup == nil {
+			if err := checkStartupPIDFile(dirs.PID, cfg.Server.PIDFile, runtime.GOOS, paths.IsRunningInContainer()); err != nil {
+				return &ExitCodeError{Code: exGeneral, Err: err}
+			}
+		}
+		config.ApplyOutputPreferences(cfg)
+		return nil
+	}); err != nil {
+		return err
 	}
-	// Config-file tier of the NO_COLOR priority table (AI.md PART 8): the
-	// --color flag still wins, but output.color / output.emoji rank above
-	// the NO_COLOR env var and autodetection.
-	config.ApplyOutputPreferences(cfg)
 
 	// Resolve MODE env var per AI.md PART 5 (Runtime env vars re-checked
 	// every start, MODE listed explicitly) and PART 6 mode priority
 	// (--mode flag > MODE env > default production). MODE must override
 	// any persisted server.yml mode on every start, not just first run;
 	// the --mode flag block below runs after this and still wins.
+	impliedDebugByModeSource := false
 	if envMode := os.Getenv("MODE"); envMode != "" {
 		if modeErr := applyModeString(cfg, envMode); modeErr != nil {
 			log.Printf("Warning: invalid MODE env value %q, ignoring: %v", envMode, modeErr)
+		} else {
+			_, impliedDebugByModeSource, _ = appmode.ParseModeWithDebugAlias(envMode)
 		}
 	}
 	// Handle --mode before configuring debug-only diagnostics so the highest-
@@ -675,8 +711,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if modeErr := applyModeString(cfg, *modeFlag); modeErr != nil {
 			return &ExitCodeError{Code: exUsage, Err: fmt.Errorf("invalid mode %q: %w", *modeFlag, modeErr)}
 		}
+		_, impliedDebugByModeSource, _ = appmode.ParseModeWithDebugAlias(*modeFlag)
 	}
-	if err := applyResolvedDebugMode(cfg.Server.Mode, debugFlagSet, *debugMode, debugEnvValue, debugEnvSet); err != nil {
+	if err := applyResolvedDebugMode(cfg.Server.Mode, debugFlagSet, *debugMode, debugEnvValue, debugEnvSet, impliedDebugByModeSource); err != nil {
 		return fmt.Errorf("resolve debug mode: %w", err)
 	}
 
@@ -712,7 +749,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if checkPort == "" {
 			return &ExitCodeError{Code: exGeneral, Err: errors.New(i18n.Translate(lang, "cli.status_port_missing"))}
 		}
-		checkTLS := statusProbeUsesTLS(checkPort, httpsPort, cfg.Server.SSL.Enabled)
+		checkTLS := statusProbeUsesTLS(checkPort, httpsPort, effectiveTLSForConfig(cfg))
 		report, body, err := fetchHealthReportWithTLS(checkPort, lang, checkTLS)
 		if err != nil {
 			return &ExitCodeError{Code: exGeneral, Err: errors.New(i18n.TranslateFormat(lang, "cli.status_failed", "error", err.Error()))}
@@ -842,91 +879,31 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			return &ExitCodeError{Code: exIoErr, Err: err}
 		}
 	}
-	// Phase 8a: create the dedicated system user before any runtime path, as
-	// required by AI.md PART 23 Server Startup Sequence step 8a.
-	ownershipDirs = []string{dirs.Config, dirs.Data, dirs.Cache, dirs.Logs, dirs.SSL, dirs.Security, dirs.DB}
-	ownershipDirs = append(ownershipDirs,
-		filepath.Join(dirs.Config, "tor"), filepath.Join(dirs.Config, "i2p"),
-		filepath.Join(dirs.Data, "assets"), filepath.Join(dirs.Data, "tor"),
-	)
-	ownershipDirs = append(ownershipDirs, paths.PrivateSubdirectories(dirs.Data)...)
-	if dirs.PID != "" {
-		ownershipDirs = append(ownershipDirs, filepath.Dir(dirs.PID))
-	}
-	if isElevated() {
-		uid, gid, userErr := ensureSystemUser(projectName, dirs.Data)
-		if userErr != nil {
-			return &ExitCodeError{Code: exNoPerm, Err: fmt.Errorf("create system user %s: %w", projectName, userErr)}
+	var pathState startupPathState
+	if err := runStartupOperation(ctx, startupStepPaths, observeStartupStep, func(context.Context) error {
+		prepared, err := prepareRuntimePathState(dirs, configPath, databaseFile, cacheDatabaseFile, cfg, lang, serviceUID, serviceGID)
+		if err != nil {
+			return err
 		}
-		serviceUID, serviceGID = uid, gid
-		if hasLegacyMacOSServiceUser(projectName) {
-			log.Printf("WARN legacy macOS service account _%s remains; application directories are owned by %s; remove the legacy account manually when no longer needed", projectName, projectName)
-		}
+		pathState = prepared
+		return nil
+	}); err != nil {
+		return err
 	}
-
-	// Phase 8b: create runtime paths and refresh an installed service definition.
-	if err := paths.EnsureDirectories(dirs); err != nil {
-		return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("create runtime directories: %w", err)}
-	}
-	if err := svc.NewSystemServiceManager().RefreshInstalledDefinition(dirs); err != nil {
-		log.Printf("WARN: could not refresh installed service definition: %v", err)
-	}
-	if err := migrateLegacyBrandingAssets(configDir, dataDirPath); err != nil {
-		return &ExitCodeError{Code: exIoErr, Err: err}
-	}
-
-	// Phase 8c: repair all core ownership while still root. Backup storage may
-	// be a remote mount, so only its directory ownership is best effort.
-	if isElevated() {
-		for _, d := range ownershipDirs {
-			if chownErr := chownRecursive(d, serviceUID, serviceGID); chownErr != nil {
-				return &ExitCodeError{Code: exNoPerm, Err: fmt.Errorf("set ownership on %s: %w", d, chownErr)}
-			}
-		}
-		if chownErr := chownDirectory(dirs.Backup, serviceUID, serviceGID); chownErr != nil {
-			log.Printf("Warning: Failed to set ownership on backup directory %s: %v", dirs.Backup, chownErr)
-		}
-	}
-	if err := paths.RepairModes(dirs, paths.StartedElevated()); err != nil {
-		return &ExitCodeError{Code: exNoPerm, Err: fmt.Errorf("repair application path permissions: %w", err)}
-	}
-	systemMode := effectiveSystemMode(paths.StartedElevated(), isElevated())
-	auditPermissionsSystemMode.Store(systemMode)
-	if err := configureAuditLogPermissions(configPath, dirs.Logs, systemMode, serviceUID, cfg.Server.Logging.Audit.Group); err != nil {
-		log.Printf("Warning: could not apply audit log permissions: %v", err)
-	}
-	if err := repairSQLiteTarget(databaseFile, isElevated(), serviceUID, serviceGID); err != nil {
-		log.Printf("WARN: could not repair SQLite target %s: %v", databaseFile, err)
-	}
-	if err := repairSQLiteTargetModes(cacheDatabaseFile, isElevated(), serviceUID, serviceGID, 0o700, 0o600); err != nil {
-		log.Printf("WARN: could not repair SQLite cache target %s: %v", cacheDatabaseFile, err)
-	}
-	if strings.TrimSpace(*port) == "" && strings.TrimSpace(os.Getenv("PORT")) == "" {
-		if earlyPort, peekErr := config.PeekServerPort(configPath); peekErr == nil {
-			if earlyPort != "" {
-				cfg.Server.Port = earlyPort
-			}
-		} else if !os.IsNotExist(peekErr) {
-			log.Printf("Warning: could not read early server.port setting: %v", peekErr)
-		}
-	}
-	// Daemonize only an actual manual server start, after directory setup and
-	// the early port peek but before logging, secrets, or listener binding.
-	// Immediate-exit commands, managed services, and application containers
-	// stay in the foreground and never fork.
-	if shouldDaemonizeManualStart(paths.IsRunningInContainer(), svc.IsRunningAsService(), *daemonMode, cfg.Server.Daemonize) {
-		if err := svc.Daemonize(lang); err != nil {
-			return &ExitCodeError{Code: exOsErr, Err: fmt.Errorf("daemonize: %w", err)}
-		}
-	}
+	serviceUID, serviceGID = pathState.serviceUID, pathState.serviceGID
+	ownershipDirs = pathState.ownershipDirs
+	systemMode := pathState.systemMode
 
 	// Initialize file-based log manager per AI.md PART 11 early, so scheduled
 	// tasks registered below (backups, retention, etc.) can write audit events.
-	logMgr, logMgrErr := applog.NewManager(resolvedLogDir, buildLogConfig(cfg))
-	if logMgrErr != nil {
-		log.Printf("Warning: Failed to open log files in %s: %v", resolvedLogDir, logMgrErr)
-		logMgr = nil
-	} else {
+	var logMgr *applog.Manager
+	if err := runStartupOperation(ctx, startupStepLogging, observeStartupStep, func(context.Context) error {
+		logMgr = initializeStartupLogManager(resolvedLogDir, cfg)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if logMgr != nil {
 		defer logMgr.Close()
 	}
 	if startupUpdateErr != nil && logMgr != nil {
@@ -935,7 +912,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if len(dnsImportKeys) > 0 && logMgr != nil {
 		changedKeys := make([]string, 0, len(dnsImportKeys))
 		for _, key := range dnsImportKeys {
-			changedKeys = append(changedKeys, "ssl.letsencrypt.dns_credentials."+key)
+			changedKeys = append(changedKeys, "ssl.letsencrypt.dns.credentials."+key)
 		}
 		logMgr.WriteAuditEvent("", "config.updated", "config", "info", "success", "", map[string]any{"keys": changedKeys, "source": "DNSUPDATE_TSIG_FILE"})
 	}
@@ -943,43 +920,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	log.SetOutput(runtimeLogOutput)
 	log.Printf("File-based logging active in %s", resolvedLogDir)
 
-	// Auto-generate the AES-256-GCM at-rest encryption key on first run per AI.md
-	// PART 11/PART 15. 32 raw bytes, base64-encoded, persisted to secrets.yml. Used
-	// to encrypt sensitive at-rest data such as DNS-01 provider credentials.
-	if cfg.Security.EncryptionKey == "" && !config.SecretsUnreadable() {
-		newKey, keyErr := generateEncryptionKey()
-		if keyErr != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("generate encryption key: %w", keyErr)}
-		}
-		cfg.Security.EncryptionKey = newKey
-		if saveErr := config.SaveGeneratedEncryptionKey(); saveErr != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("persist generated encryption key: %w", saveErr)}
-		}
-		if auditErr := writeGeneratedSecretAudit(logMgr, "security.encryption_key"); auditErr != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("audit generated encryption key: %w", auditErr)}
-		}
-		log.Printf("Generated server encryption key")
-	}
-	if !config.SecretsUnreadable() {
-		if err := generateRuntimeSecrets(cfg, logMgr); err != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("generate runtime secrets: %w", err)}
-		}
-	}
-
 	firstStartToken := ""
-	if cfg.Server.Token == "" && !config.SecretsUnreadable() {
-		newToken, tokenErr := generateOperatorToken()
-		if tokenErr != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("generate operator token: %w", tokenErr)}
-		}
-		cfg.Server.Token = newToken
-		if saveErr := config.SaveGeneratedOperatorToken(); saveErr != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("persist generated operator token: %w", saveErr)}
-		}
-		if auditErr := writeGeneratedSecretAudit(logMgr, "server.token"); auditErr != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("audit generated operator token: %w", auditErr)}
-		}
-		firstStartToken = newToken
+	if err := runStartupOperation(ctx, startupStepSecrets, observeStartupStep, func(context.Context) error {
+		var err error
+		firstStartToken, err = generateInitialStartupSecrets(cfg, logMgr)
+		return err
+	}); err != nil {
+		return err
 	}
 
 	// Determine port (flag > persisted config > PORT env, see resolveServerPort).
@@ -1048,38 +995,44 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	log.Printf("ipgaze %s (commit: %s, built: %s)", Version, CommitID, BuildDate)
 	log.Println("IPv6 support enabled - server will accept both IPv4 and IPv6 connections")
 
-	httpListenAddr, httpsListenAddr, sslEnabled := resolveListenerAddresses(serverAddress, serverPort, cfg.Server.SSL.Enabled)
+	sslAutoEnabled := autoTLSEnabled(cfg)
+	httpListenAddr, httpsListenAddr, sslEnabled := resolveListenerAddresses(serverAddress, serverPort, cfg.Server.SSL.Enabled, sslAutoEnabled)
 
 	// AI.md PART 23 step 4/5: bind every listener while still root, then drop.
 	// Binding after the drop makes any port below 1024 fail with EACCES, which
 	// is exactly what `--port 80` used to hit.
 	var httpListener net.Listener
-	if stagedStartup != nil && httpListenAddr != "" {
-		httpListener = stagedStartup.listenerForAddress(httpListenAddr)
-	} else if httpListenAddr != "" {
-		httpListener = runtimeCfg.Listener
-	}
-	var listenErr error
-	if httpListenAddr != "" && httpListener == nil && !schedulerRunInCLI {
-		httpListener, listenErr = net.Listen("tcp", httpListenAddr)
-	}
-	if listenErr != nil {
-		log.Printf("Failed to bind HTTP listener on %s: %v", httpListenAddr, listenErr)
-		return &ExitCodeError{Code: exUnavailable, Err: fmt.Errorf("bind HTTP listener on %s: %w", httpListenAddr, listenErr)}
-	}
 	var httpsListener net.Listener
-	if stagedStartup != nil && httpsListenAddr != "" {
-		httpsListener = stagedStartup.listenerForAddress(httpsListenAddr)
-	}
-	if httpsListenAddr != "" && httpsListener == nil && !schedulerRunInCLI {
-		httpsListener, listenErr = net.Listen("tcp", httpsListenAddr)
-		if listenErr != nil {
-			if httpListener != nil {
-				_ = httpListener.Close()
-			}
-			log.Printf("Failed to bind HTTPS listener on %s: %v", httpsListenAddr, listenErr)
-			return &ExitCodeError{Code: exUnavailable, Err: fmt.Errorf("bind HTTPS listener on %s: %w", httpsListenAddr, listenErr)}
+	if err := runStartupOperation(ctx, startupStepListeners, observeStartupStep, func(context.Context) error {
+		if stagedStartup != nil && httpListenAddr != "" {
+			httpListener = stagedStartup.listenerForAddress(httpListenAddr)
+		} else if httpListenAddr != "" {
+			httpListener = runtimeCfg.Listener
 		}
+		var listenErr error
+		if httpListenAddr != "" && httpListener == nil && !schedulerRunInCLI {
+			httpListener, listenErr = net.Listen("tcp", httpListenAddr)
+		}
+		if listenErr != nil {
+			log.Printf("Failed to bind HTTP listener on %s: %v", httpListenAddr, listenErr)
+			return &ExitCodeError{Code: exUnavailable, Err: fmt.Errorf("bind HTTP listener on %s: %w", httpListenAddr, listenErr)}
+		}
+		if stagedStartup != nil && httpsListenAddr != "" {
+			httpsListener = stagedStartup.listenerForAddress(httpsListenAddr)
+		}
+		if httpsListenAddr != "" && httpsListener == nil && !schedulerRunInCLI {
+			httpsListener, listenErr = net.Listen("tcp", httpsListenAddr)
+			if listenErr != nil {
+				if httpListener != nil {
+					_ = httpListener.Close()
+				}
+				log.Printf("Failed to bind HTTPS listener on %s: %v", httpsListenAddr, listenErr)
+				return &ExitCodeError{Code: exUnavailable, Err: fmt.Errorf("bind HTTPS listener on %s: %w", httpsListenAddr, listenErr)}
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	var httpServer *http.Server
 	var httpsServer *http.Server
@@ -1113,7 +1066,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				hub.Switch()
 				challengeListenerMu.Unlock()
 				if reloadHTTPTimeouts != nil {
-					currentCfg := config.Get()
+					currentCfg := config.GetCurrentServerConfig()
 					if currentCfg == nil {
 						currentCfg = cfg
 					}
@@ -1221,169 +1174,62 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("WARN backup fallback sync deferred: %v", syncErr)
 		}
 	}
-	// Initialize GeoIP manager
-	geoMgr := geoip.NewGeoIPManagerAtPath(resolvePrivateDir(filepath.Join(*dataDir, "security", "geoip")))
-	if err := geoMgr.Initialize(); err != nil {
-		log.Printf("Warning: Failed to initialize GeoIP: %v", err)
-		log.Println("Server will continue without GeoIP support")
-	} else {
-		log.Println("GeoIP databases loaded (4 files, ~103MB)")
-	}
-
-	// Initialize threat intelligence manager (VPN, proxy, Tor exit-node detection).
-	// Files are downloaded on first run; subsequent startups load from disk.
-	threatMgr := threat.NewManager(resolvePrivateDir(filepath.Join(*dataDir, "security", "threat")), nil)
-	threatLookup, err := threatMgr.Initialize()
-	if err != nil {
-		log.Printf("Warning: threat intelligence init error (detection will be best-effort): %v", err)
-	} else {
-		log.Println("Threat intelligence lists loaded (VPN/proxy/Tor)")
+	var geoMgr *geoip.GeoIPManager
+	var threatMgr *threat.Manager
+	var threatLookup *threat.Lookup
+	if err := runStartupOperation(ctx, startupStepSources, observeStartupStep, func(context.Context) error {
+		geoMgr, threatMgr, threatLookup = initializeStartupDataSources(*dataDir, resolvePrivateDir)
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Open server.db per AI.md PART 10: scheduler state persists across restarts.
 	// Driver is selected from config: sqlite (default) or libsql/turso (remote).
-	var serverDB *db.Store
-	var activeServerDB atomic.Pointer[db.Store]
-	defer func() {
-		if active := activeServerDB.Load(); active != nil {
-			if err := active.Close(); err != nil {
-				log.Printf("Warning: close server database: %v", err)
-			}
-		}
-	}()
-	var startupDatabaseErr error
-	markStartupDatabaseFailure := func(err error) {
-		if err == nil {
-			return
-		}
-		if startupDatabaseErr == nil {
-			startupDatabaseErr = err
-		}
-		if serverDB != nil {
-			if closeErr := serverDB.Close(); closeErr != nil {
-				log.Printf("Warning: close unavailable startup database: %v", closeErr)
-			}
-			serverDB = nil
-		}
-		activeServerDB.Store(nil)
+	databaseState := &startupDatabaseState{}
+	defer databaseState.close()
+	if err := runStartupOperation(ctx, startupStepDatabase, observeStartupStep, func(ctx context.Context) error {
+		initializeStartupDatabase(ctx, databaseState, cfg, dirs, configDir, stagedStartup, logMgr, firstStartToken)
+		return nil
+	}); err != nil {
+		return err
 	}
-	dbDriver := cfg.Database.NormalizedDriver()
-	dbCfg := cfg.Database
-	if dbDriver == "libsql" {
-		// Validate libsql config before attempting connection.
-		if valErr := cfg.Database.ValidateLibSQL(); valErr != nil {
-			log.Printf("Warning: libsql config invalid, falling back to sqlite: %v", valErr)
-			dbDriver = "sqlite"
-			dbCfg.Driver = "sqlite"
-		}
-	}
-	// Delegates driver selection, connection pooling, PRAGMA setup, and schema
-	// application to db.NewDB so this logic has a single implementation.
-	// dirs.DB (not dataDir) is authoritative per PART 4/12: it honors the
-	// independently-relocatable DATABASE_DIR env var.
-	if dbConn, dbErr := db.NewDBWithEncryptionKey(&dbCfg, dirs.DB, cfg.Security.EncryptionKey); dbErr != nil {
-		markStartupDatabaseFailure(fmt.Errorf("open %s database: %w", dbDriver, dbErr))
-	} else {
-		serverDB = dbConn
-		activeServerDB.Store(dbConn)
-	}
-	stagedKey, stagedVersion, staged, stageErr := config.LoadStagedEncryptionKey()
-	if stageErr != nil {
-		markStartupDatabaseFailure(fmt.Errorf("inspect staged encryption key rotation: %w", stageErr))
-	} else if staged {
-		if serverDB == nil || serverDB.OfflineReadOnly() {
-			markStartupDatabaseFailure(errors.New("staged encryption key rotation requires a writable database"))
-		} else {
-			if finishErr := finishStagedEncryptionKeyRotation(serverDB, cfg, stagedKey, stagedVersion, logMgr); finishErr != nil {
-				markStartupDatabaseFailure(fmt.Errorf("resume staged encryption key rotation: %w", finishErr))
-			} else {
-				log.Printf("Resumed staged encryption key rotation")
-			}
-		}
-	}
-	if serverDB != nil && !serverDB.OfflineReadOnly() {
-		if _, err := security.HasPreviousEncryptionKey(serverDB); err != nil {
-			markStartupDatabaseFailure(fmt.Errorf("retire expired encryption key grace rows: %w", err))
-		}
-	}
-	if serverDB != nil && !serverDB.OfflineReadOnly() {
-		if err := security.MigrateSecurityThanks(serverDB); err != nil {
-			markStartupDatabaseFailure(fmt.Errorf("migrate security acknowledgments: %w", err))
-		} else {
-			for _, secretName := range []security.SecretName{security.SecretInstallationSecret, security.SecretCookieSigningKey, security.SecretCSRFTokenSecret} {
-				if _, secretErr := security.GetOrCreateSecret(serverDB, secretName); secretErr != nil {
-					markStartupDatabaseFailure(fmt.Errorf("initialize %s: %w", secretName, secretErr))
-					break
-				}
-			}
-			if serverDB != nil {
-				if recoveryErr := recoverInstallationSecretRotation(serverDB, configDir, logMgr); recoveryErr != nil {
-					markStartupDatabaseFailure(fmt.Errorf("recover installation-secret rotation: %w", recoveryErr))
-				}
-				appName := strings.TrimSpace(cfg.Server.Branding.Title)
-				if appName == "" {
-					appName = projectName
-				}
-				if recoveryErr := recoverPGPRotation(serverDB, configDir, logMgr, cfg.Web.Security.Keyservers, appName, cfg.Web.Security.Contact); recoveryErr != nil {
-					markStartupDatabaseFailure(fmt.Errorf("recover PGP rotation: %w", recoveryErr))
-				}
-			}
-		}
-		if firstStartToken != "" {
-			if _, rotationErr := security.RotateSecretIfDueContext(context.Background(), serverDB, security.SecretCSRFTokenSecret, 0, time.Now()); rotationErr != nil {
-				log.Printf("WARN: CSRF secret rotation after server.token generation failed: %v", rotationErr)
-			}
-		} else if rotated, rotationErr := security.RotateSecretIfDueContext(context.Background(), serverDB, security.SecretCSRFTokenSecret, 180*24*time.Hour, time.Now()); rotationErr != nil {
-			markStartupDatabaseFailure(fmt.Errorf("check automatic secret rotation for %s: %w", security.SecretCSRFTokenSecret, rotationErr))
-		} else if rotated {
-			log.Printf("Automatically rotated %s", security.SecretCSRFTokenSecret)
-		}
-	}
-
-	if serverDB != nil && !serverDB.OfflineReadOnly() {
-		if err := syncDNSCredentialState(serverDB, cfg); err != nil {
-			log.Printf("Warning: could not synchronize DNS credential state: %v", err)
-		}
-	}
-	if err := validateStartupDNSCredentials(cfg); err != nil {
-		log.Printf("ERROR: DNS-01 credential validation failed for provider %q: %v", cfg.Server.SSL.LetsEncrypt.DNSProvider, err)
-	}
+	dbCfg := databaseState.config
+	dbDriver := databaseState.driver
+	serverDB := databaseState.store
+	activeServerDB := &databaseState.active
+	startupDatabaseErr := databaseState.err
 
 	// Initialize SSL manager per AI.md PART 15.
 	// Shared between scheduler renewal task and HTTPS server startup.
 	// sslEnabled was resolved before the listeners were bound.
-	sslMgr := ssl.NewSSLManager(ssl.SSLManagerConfig{
-		Enabled:       sslEnabled,
-		CertPath:      filepath.Join(configDir, "ssl"),
-		CertFile:      cfg.Server.SSL.Cert,
-		KeyFile:       cfg.Server.SSL.Key,
-		MinVersion:    cfg.Server.SSL.MinVersion,
-		EncryptionKey: cfg.Security.EncryptionKey,
-		HTTPChallengeListener: func() (net.Listener, func(), error) {
-			return acquireChallengeListener(httpHub, func() *http.Server { return httpServer })
-		},
-		TLSALPNChallengeListener: func() (net.Listener, func(), error) {
-			return acquireChallengeListener(httpsHub, func() *http.Server { return httpsServer })
-		},
-		LetsEncrypt: ssl.LetsEncryptConfig{
-			Enabled:        sslEnabled && cfg.Server.SSL.LetsEncrypt.Enabled,
-			Email:          cfg.Server.SSL.LetsEncrypt.Email,
-			Staging:        cfg.Server.SSL.LetsEncrypt.Staging,
-			Challenge:      cfg.Server.SSL.LetsEncrypt.Challenge,
-			DNSProvider:    cfg.Server.SSL.LetsEncrypt.DNSProvider,
-			DNSCredentials: cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values,
-		},
-		OnDNSCertificateIssued: func(issuedAt string) {
-			dbConn := activeServerDB.Load()
-			if dbConn == nil {
-				log.Printf("Warning: cannot store DNS certificate issuance timestamp because server.db is unavailable")
-				return
-			}
-			if _, err := dbConn.Exec(`INSERT INTO app_secrets (name, value, updated_at) VALUES ('dns_validated_at', ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, issuedAt, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-				log.Printf("Warning: failed to store DNS certificate issuance timestamp: %v", err)
-			}
-		},
-	})
+	var sslMgr *ssl.SSLManager
+	if err := runStartupOperation(ctx, startupStepTLS, observeStartupStep, func(context.Context) error {
+		sslMgr = initializeStartupTLSManager(
+			cfg,
+			configDir,
+			sslEnabled,
+			func() (net.Listener, func(), error) {
+				return acquireChallengeListener(httpHub, func() *http.Server { return httpServer })
+			},
+			func() (net.Listener, func(), error) {
+				return acquireChallengeListener(httpsHub, func() *http.Server { return httpsServer })
+			},
+			func(issuedAt string) {
+				dbConn := activeServerDB.Load()
+				if dbConn == nil {
+					log.Printf("Warning: cannot store DNS certificate issuance timestamp because server.db is unavailable")
+					return
+				}
+				if _, err := dbConn.Exec(`INSERT INTO app_secrets (name, value, updated_at) VALUES ('dns_validated_at', ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, issuedAt, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+					log.Printf("Warning: failed to store DNS certificate issuance timestamp: %v", err)
+				}
+			},
+		)
+		return nil
+	}); err != nil {
+		return err
+	}
 	sslDomainsMu := sync.RWMutex{}
 	sslDomains := resolveCertificateDomains(cfg)
 	getSSLDomains := func() []string {
@@ -1437,9 +1283,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	var databaseDegradedSince time.Time
 	databaseLastError := "remote database is unreachable"
 	databaseStateEvents := make(chan db.DatabaseStateEvent, 16)
-	emailMgr, smtpCfg := configuredEmailManager(cfg, configDir, logMgr)
+	var emailMgr *email.EmailManager
+	var smtpCfg email.SMTPConfig
+	if err := runStartupOperation(ctx, startupStepEmail, observeStartupStep, func(context.Context) error {
+		emailMgr, smtpCfg = configuredEmailManager(cfg, configDir, logMgr)
+		return nil
+	}); err != nil {
+		return err
+	}
 	applyDatabaseState := func(event db.DatabaseStateEvent) {
-		currentCfg := config.Get()
+		currentCfg := config.GetCurrentServerConfig()
 		if currentCfg == nil {
 			currentCfg = cfg
 		}
@@ -1466,8 +1319,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				logMgr.WriteServer("ERROR", text)
 				logMgr.WriteAuditEvent("", "database.degraded", "database", "error", "failure", "", map[string]any{"error": message})
 			}
-			if currentCfg.Notify.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
-				sendOperatorEmail(currentCfg, emailMgr, "database_error", map[string]string{"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "since": databaseDegradedSince.Format(time.RFC3339), "error": message})
+			if emailMgr != nil && emailMgr.IsEnabled() {
+				sendOperatorEmail(currentCfg, emailMgr, "database_error", map[string]string{"app_name": projectName, "app_url": currentCfg.Server.BasePath, "since": databaseDegradedSince.Format(time.RFC3339), "error": message})
 			}
 			return
 		}
@@ -1478,7 +1331,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			logMgr.WriteServer("INFO", "Database connection recovered, mirror synced")
 			logMgr.WriteAuditEvent("", "database.recovered", "database", "info", "success", "", map[string]any{"outage_seconds": time.Since(since).Seconds(), "replayed_writes": event.ReplayedWrites, "conflicts": event.Conflicts})
 		}
-		if currentCfg.Notify.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
+		if emailMgr != nil && emailMgr.IsEnabled() {
 			sendOperatorEmail(currentCfg, emailMgr, "database_recovered", databaseRecoveredEmailVars(since, time.Now(), event.ReplayedWrites, event.Conflicts))
 		}
 	}
@@ -1516,7 +1369,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 	}
 	sendDegradedRepeat := func() {
-		currentCfg := config.Get()
+		currentCfg := config.GetCurrentServerConfig()
 		if currentCfg == nil {
 			currentCfg = cfg
 		}
@@ -1524,8 +1377,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		since := databaseDegradedSince
 		message := databaseLastError
 		databaseStateMu.Unlock()
-		if currentCfg.Notify.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
-			sendOperatorEmail(currentCfg, emailMgr, "database_error", map[string]string{"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "since": since.Format(time.RFC3339), "error": message})
+		if emailMgr != nil && emailMgr.IsEnabled() {
+			sendOperatorEmail(currentCfg, emailMgr, "database_error", map[string]string{"app_name": projectName, "app_url": currentCfg.Server.BasePath, "since": since.Format(time.RFC3339), "error": message})
 		}
 	}
 	go func() {
@@ -1536,15 +1389,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if event.Degraded {
 					resetRepeatTimer(degradedLogRepeat, 15*time.Minute)
 					degradedLogC = degradedLogRepeat.C
-					currentCfg := config.Get()
-					if currentCfg == nil {
-						currentCfg = cfg
-					}
-					repeat, err := time.ParseDuration(currentCfg.Notify.DatabaseError.Repeat)
-					if err != nil || repeat <= 0 {
-						repeat = 24 * time.Hour
-					}
-					resetRepeatTimer(degradedEmailRepeat, repeat)
+					resetRepeatTimer(degradedEmailRepeat, 24*time.Hour)
 					degradedEmailC = degradedEmailRepeat.C
 				} else {
 					degradedLogRepeat.Stop()
@@ -1563,15 +1408,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			case <-degradedEmailC:
 				if dbConn := activeServerDB.Load(); dbConn != nil && dbConn.HasRemoteMirror() && dbConn.DatabaseFallback() {
 					sendDegradedRepeat()
-					currentCfg := config.Get()
-					if currentCfg == nil {
-						currentCfg = cfg
-					}
-					repeat, err := time.ParseDuration(currentCfg.Notify.DatabaseError.Repeat)
-					if err != nil || repeat <= 0 {
-						repeat = 24 * time.Hour
-					}
-					resetRepeatTimer(degradedEmailRepeat, repeat)
+					resetRepeatTimer(degradedEmailRepeat, 24*time.Hour)
 					degradedEmailC = degradedEmailRepeat.C
 				} else {
 					degradedEmailC = nil
@@ -1605,7 +1442,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	} else if installedUpdate != nil {
 		reportInstalledUpdate(installedUpdate, cfg, emailMgr, logMgr)
 	}
-	if startupUpdateErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateFailed {
+	if startupUpdateErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Has("update_failed") {
 		sendOperatorEmail(cfg, emailMgr, "update_failed", updateFailureEmailVars(startupUpdateVersion, startupUpdateErr))
 	}
 	var updateRestartRequested atomic.Bool
@@ -1620,788 +1457,769 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	var srv *server.Server
 	var sched *scheduler.Scheduler
 	var schedulerErr error
-	cveMgr = cve.NewCVEManager(resolvePrivateDir(filepath.Join(*dataDir, "security", "cve")), cfg.Data.CVE.Source)
-	cveMgr.SetAPIKey(cfg.Data.CVE.APIKey)
-	trivyMgr = trivy.NewManager(resolvePrivateDir(filepath.Join(*dataDir, "security", "trivy")), cfg.Data.Trivy.Source, cfg.Data.Trivy.Enabled)
-	sched, schedulerErr = newApplicationScheduler(serverDB, cfg.Scheduler)
-	if schedulerErr != nil {
-		log.Printf("Warning: Failed to initialize scheduler: %v", schedulerErr)
-	} else if sched != nil {
-		// AI.md PART 17/18: notify on any scheduled task failure.
-		sched.OnSuccess = func(task *scheduler.Task) {
-			resetScheduledTaskEmail(task.ID)
-			resetDatasetUpdateFailureCount(task.ID)
-		}
-		sched.OnFailure = func(task *scheduler.Task, taskErr error) {
-			writeSchedulerTaskFailureAudit(logMgr, task, taskErr)
-			// AI.md PART 17: scheduler_error is suppressed when backup_failed
-			// or ssl_renewal_failed already emailed for this same execution.
-			alreadyNotified := consumeCriticalTaskEmail(task.ID)
-			if !recordDatasetUpdateFailure(task.ID) {
-				return
+	var i2pLogDir string
+	cveMgr = cve.NewCVEManager(resolvePrivateDir(filepath.Join(*dataDir, "security", "cve")), cfg.Data.NVD.URL)
+	trivyMgr = trivy.NewManager(resolvePrivateDir(filepath.Join(*dataDir, "security", "trivy")), cfg.Data.Trivy.URL, cfg.Data.Trivy.Enabled)
+	if err := runStartupOperation(ctx, startupStepScheduler, observeStartupStep, func(context.Context) error {
+		sched, schedulerErr = newApplicationScheduler(serverDB, cfg.Scheduler)
+		return nil
+	}); err != nil {
+		return err
+	}
+	var i2pMgr *i2p.I2PManager
+	if err := runStartupOperation(ctx, startupStepTaskRegistration, observeStartupStep, func(context.Context) error {
+		if schedulerErr != nil {
+			log.Printf("Warning: Failed to initialize scheduler: %v", schedulerErr)
+		} else if sched != nil {
+			// AI.md PART 17/18: notify on any scheduled task failure.
+			sched.OnSuccess = func(task *scheduler.Task) {
+				resetScheduledTaskEmail(task.ID)
+				resetDatasetUpdateFailureCount(task.ID)
 			}
-			if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.SchedulerError {
-				return
-			}
-			if alreadyNotified {
-				log.Printf("scheduler: %s failed — scheduler_error suppressed, a critical event email already went out", task.ID)
-				return
-			}
-			// AI.md PART 17 requires {next_run} in the scheduler_error body so
-			// the operator knows when the task retries without opening the UI.
-			nextRun := "unknown"
-			if state, ok := sched.Status()[task.ID]; ok && state.NextRun != nil {
-				nextRun = state.NextRun.Format(time.RFC3339)
-			}
-			notifyScheduledTaskEmail(task.ID, func() bool {
-				return sendOperatorEmail(cfg, emailMgr, "scheduler_error", map[string]string{
-					"app_name":  projectName,
-					"app_url":   applicationURL(cfg),
-					"fqdn":      applicationFQDN(cfg),
-					"task":      task.Name,
-					"task_name": task.Name,
-					"error":     taskErr.Error(),
-					"next_run":  nextRun,
-					"time":      time.Now().Format(time.RFC3339),
-				})
-			})
-		}
-
-		// geoip_update: weekly Sunday 03:00 (configurable via scheduler.geoip_update)
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "geoip_update",
-			Name:        "GeoIP Database Update",
-			Schedule:    scheduleFor("0 3 * * 0", cfg.Scheduler.GeoIPUpdate),
-			Enabled:     enabledFor(true, cfg.Scheduler.GeoIPUpdate),
-			Skippable:   true,
-			Timeout:     taskTimeout("geoip_update", cfg.Scheduler.GeoIPUpdate),
-			RetryOnFail: retryEnabled(true, cfg.Scheduler.GeoIPUpdate),
-			RetryDelay:  retryDelay(time.Hour, cfg.Scheduler.GeoIPUpdate),
-			Fn: func(ctx context.Context) error {
-				log.Println("DEBUG scheduler: running geoip_update")
-				err := geoMgr.UpdateContext(ctx)
-				if err == nil {
-					if srv != nil {
-						srv.InvalidateIPLookupCache()
-					}
-					warmDerivedCache(ctx, appCache, blLookup, geoMgr)
-				}
-				if srv != nil && srv.HealthHandler != nil {
-					srv.HealthHandler.RefreshHealthChecks()
-				}
-				return err
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add geoip_update task: %v", err)
-		}
-		sslFailureVars := map[string]string{
-			"app_name":   projectName,
-			"app_url":    applicationURL(cfg),
-			"next_retry": "24h",
-		}
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "ssl_renewal",
-			Name:        "SSL Certificate Renewal",
-			Schedule:    scheduleFor("0 3 * * *", cfg.Scheduler.SSLRenewal),
-			Enabled:     true,
-			Timeout:     taskTimeout("ssl_renewal", cfg.Scheduler.SSLRenewal),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.SSLRenewal),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.SSLRenewal),
-			OnFailure: func(taskErr error) {
-				if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.SSLRenewalFailed {
+			sched.OnFailure = func(task *scheduler.Task, taskErr error) {
+				writeSchedulerTaskFailureAudit(logMgr, task, taskErr)
+				// AI.md PART 17: scheduler_error is suppressed when backup_failed
+				// or ssl_renewal_failed already emailed for this same execution.
+				alreadyNotified := consumeCriticalTaskEmail(task.ID)
+				if !recordDatasetUpdateFailure(task.ID) {
 					return
 				}
-				vars := make(map[string]string, len(sslFailureVars)+1)
-				for key, value := range sslFailureVars {
-					vars[key] = value
+				if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.Has("scheduler_error") {
+					return
 				}
-				vars["error"] = taskErr.Error()
-				notifyCriticalTaskEmail("ssl_renewal", func() bool {
-					return notifyScheduledTaskEmail("ssl_renewal", func() bool {
-						return sendOperatorEmail(cfg, emailMgr, "ssl_renewal_failed", vars)
+				if alreadyNotified {
+					log.Printf("scheduler: %s failed — scheduler_error suppressed, a critical event email already went out", task.ID)
+					return
+				}
+				// AI.md PART 17 requires {next_run} in the scheduler_error body so
+				// the operator knows when the task retries without opening the UI.
+				nextRun := "unknown"
+				if state, ok := sched.Status()[task.ID]; ok && state.NextRun != nil {
+					nextRun = state.NextRun.Format(time.RFC3339)
+				}
+				notifyScheduledTaskEmail(task.ID, func() bool {
+					return sendOperatorEmail(cfg, emailMgr, "scheduler_error", map[string]string{
+						"app_name":  projectName,
+						"app_url":   applicationURL(cfg),
+						"fqdn":      applicationFQDN(cfg),
+						"task":      task.Name,
+						"task_name": task.Name,
+						"error":     taskErr.Error(),
+						"next_run":  nextRun,
+						"time":      time.Now().Format(time.RFC3339),
 					})
 				})
-			},
-			Fn: func(ctx context.Context) error {
-				domains := getSSLDomains()
-				if len(domains) == 0 {
-					return nil
-				}
-				log.Println("DEBUG scheduler: running ssl_renewal")
-				_, preNotAfter, preOK := sslMgr.CertExpiry(domains)
-				preDaysLeft := 0
-				if preOK {
-					preDaysLeft = int(time.Until(preNotAfter).Hours() / 24)
-					if preDaysLeft == 30 || preDaysLeft == 14 {
-						log.Printf("WARN SSL certificate expiring: domain=%s expires_in=%d expiry_date=%s", domains[0], preDaysLeft, preNotAfter.Format("2006-01-02"))
-					}
-					if isSSLCertificateUrgentWarningDay(preDaysLeft) {
-						log.Printf("WARN SSL certificate expiring: domain=%s expires_in=%d expiry_date=%s", domains[0], preDaysLeft, preNotAfter.Format("2006-01-02"))
-					}
-				}
-				wasExpiring := preOK && preDaysLeft <= 30
-				var renewErr error
-				if reissue, previousDomains, generation := takeSSLDomainReissue(); reissue {
-					domains = getSSLDomains()
-					renewErr = sslMgr.IssueCertificateContext(ctx, previousDomains, domains)
-					finishSSLDomainReissue(generation, renewErr)
-				} else {
-					renewErr = sslMgr.RenewIfExpiringContext(ctx, domains, 30)
-				}
-				if renewErr != nil {
-					certificateDomain := domains[0]
-					expiresIn, expiryDate := "unknown", "unknown"
-					if preOK {
-						expiresIn = fmt.Sprintf("%d", int(time.Until(preNotAfter).Hours()/24))
-						expiryDate = preNotAfter.Format("2006-01-02")
-					}
-					sslFailureVars["certificate_domain"] = certificateDomain
-					sslFailureVars["expires_in"] = expiresIn
-					sslFailureVars["expiry_date"] = expiryDate
-				}
-				// AI.md PART 17: only report an expiry-state notification when the
-				// cert was actually within the renewal threshold this run —
-				// otherwise RenewIfExpiring was a no-op and there's nothing to
-				// report. ssl_expiring fires when it's still within the threshold
-				// after the attempt (no renewal happened); ssl_renewed fires when
-				// it now expires further out (a renewal actually took place).
-				if wasExpiring && renewErr == nil {
-					if certificateDomain, notAfter, ok := sslMgr.CertExpiry(domains); ok {
-						daysLeft := int(time.Until(notAfter).Hours() / 24)
-						renewed := notAfter.After(preNotAfter.Add(24 * time.Hour))
-						if renewed {
-							log.Printf("INFO SSL certificate renewed: domain=%s valid_until=%s", certificateDomain, notAfter.Format("2006-01-02"))
-						}
-						vars := map[string]string{
-							"app_name":           projectName,
-							"app_url":            applicationURL(cfg),
-							"certificate_domain": certificateDomain,
-							"expires_in":         fmt.Sprintf("%d", daysLeft),
-							"expiry_date":        notAfter.Format("2006-01-02"),
-							"valid_until":        notAfter.Format("2006-01-02"),
-						}
-						if isSSLCertificateUrgentWarningDay(daysLeft) {
-							if cfg.Notify.Email.Events.SSLExpiring {
-								sendOperatorEmail(cfg, emailMgr, "ssl_expiring", vars)
-							}
-						}
-						sendSSLRenewedNotification(cfg, renewed, emailMgr != nil && emailMgr.IsEnabled(), vars, func(template string, data map[string]string) bool {
-							return sendOperatorEmail(cfg, emailMgr, template, data)
-						})
-					}
-				}
-				return renewErr
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add ssl_renewal task: %v", err)
-		}
-
-		// blocklist_update: daily 04:00 (configurable)
-		updateBlocklists := func(ctx context.Context, force bool) error {
-			currentCfg := config.Get()
-			blDir := resolvePrivateDir(filepath.Join(*dataDir, "security", "blocklists"))
-			var err error
-			if currentCfg.Security.Blocklists.Enabled {
-				blMgr := blocklist.NewBlocklistManager(blDir, configuredBlocklistSources(currentCfg))
-				err = blMgr.UpdateContext(ctx, force)
 			}
-			if blLookup != nil {
-				loadErr := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(currentCfg), configuredBlocklistFormats(currentCfg))
-				if err == nil {
-					err = loadErr
-				}
-				if loadErr == nil {
-					warmDerivedCache(ctx, appCache, blLookup, geoMgr)
-				}
-			}
-			if srv != nil && srv.HealthHandler != nil {
-				srv.HealthHandler.RefreshHealthChecks()
-			}
-			return err
-		}
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "blocklist_update",
-			Name:        "IP Blocklist Update",
-			Schedule:    scheduleFor("0 4 * * *", cfg.Scheduler.BlocklistUpdate),
-			Enabled:     enabledFor(true, cfg.Scheduler.BlocklistUpdate),
-			RetryOnFail: retryEnabled(true, cfg.Scheduler.BlocklistUpdate),
-			RetryDelay:  retryDelay(time.Hour, cfg.Scheduler.BlocklistUpdate),
-			Timeout:     taskTimeout("blocklist_update", cfg.Scheduler.BlocklistUpdate),
-			Skippable:   true,
-			Fn: func(ctx context.Context) error {
-				log.Println("DEBUG scheduler: running blocklist_update")
-				return updateBlocklists(ctx, false)
-			},
-			ManualFn: func(ctx context.Context) error {
-				log.Println("DEBUG scheduler: manually forcing blocklist_update")
-				return updateBlocklists(ctx, true)
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add blocklist_update task: %v", err)
-		}
 
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "security_cleanup",
-			Name:        "Security Data Cleanup",
-			Schedule:    scheduleFor("30 3 * * *", cfg.Scheduler.SecurityCleanup),
-			Enabled:     true,
-			Timeout:     taskTimeout("security_cleanup", cfg.Scheduler.SecurityCleanup),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.SecurityCleanup),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.SecurityCleanup),
-			Fn: func(ctx context.Context) error {
-				currentCfg := config.Get()
-				if currentCfg == nil {
-					currentCfg = cfg
-				}
-				return cleanupSecurityData(ctx, activeServerDB.Load(), configDir, currentCfg.Security.Reports.RetentionDays, currentCfg, time.Now())
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add security_cleanup task: %v", err)
-		}
-
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "cookie_key_rotation",
-			Name:        "Cookie Signing Key Rotation",
-			Schedule:    scheduleFor("20 3 * * *", cfg.Scheduler.CookieKeyRotation),
-			Enabled:     true,
-			Timeout:     taskTimeout("cookie_key_rotation", cfg.Scheduler.CookieKeyRotation),
-			RetryOnFail: false,
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.CookieKeyRotation),
-			Fn: func(ctx context.Context) error {
-				currentDB := activeServerDB.Load()
-				rotated, err := security.RotateSecretIfDueContext(ctx, currentDB, security.SecretCookieSigningKey, 90*24*time.Hour, time.Now())
-				if err != nil {
-					return err
-				}
-				if rotated && logMgr != nil {
-					logMgr.WriteAudit(applog.AuditEvent{
-						Event:    "security.cookie_signing_key_rotated",
-						Source:   "scheduler",
-						Category: "security",
-						Severity: "info",
-						Actor:    applog.AuditActor{Type: "system"},
-						Details:  map[string]any{"recovered": false},
-						Result:   "success",
-						Reason:   "scheduled 90-day rotation",
-					})
-				}
-				if _, err := security.RotateSecretIfDueContext(ctx, currentDB, security.SecretCSRFTokenSecret, 180*24*time.Hour, time.Now()); err != nil {
-					return err
-				}
-				return nil
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add cookie_key_rotation task: %v", err)
-		}
-
-		// threat_update: daily 04:30 — VPN/proxy/Tor exit-node list refresh
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "threat_update",
-			Name:        "Threat Intelligence Update",
-			Schedule:    scheduleFor("30 4 * * *", cfg.Scheduler.ThreatUpdate),
-			Enabled:     enabledFor(true, cfg.Scheduler.ThreatUpdate),
-			Skippable:   true,
-			Timeout:     taskTimeout("threat_update", cfg.Scheduler.ThreatUpdate),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ThreatUpdate),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ThreatUpdate),
-			Fn: func(ctx context.Context) error {
-				log.Println("DEBUG scheduler: running threat_update")
-				return runDatasetUpdateWithRefresh(ctx,
-					func(updateCtx context.Context) error { return threatMgr.UpdateContext(updateCtx, threatLookup) },
-					func() {
+			// geoip_update: weekly Sunday 03:00 (configurable via scheduler.geoip_update)
+			if err := sched.AddTask(&scheduler.Task{
+				ID:          "geoip_update",
+				Name:        "GeoIP Database Update",
+				Schedule:    scheduleFor("0 3 * * 0", cfg.Scheduler.GeoIPUpdate),
+				Enabled:     enabledFor(true, cfg.Scheduler.GeoIPUpdate),
+				Skippable:   true,
+				Timeout:     taskTimeout("geoip_update", cfg.Scheduler.GeoIPUpdate),
+				RetryOnFail: retryEnabled(true, cfg.Scheduler.GeoIPUpdate),
+				RetryDelay:  retryDelay(time.Hour, cfg.Scheduler.GeoIPUpdate),
+				Fn: func(ctx context.Context) error {
+					log.Println("DEBUG scheduler: running geoip_update")
+					err := geoMgr.UpdateContext(ctx)
+					if err == nil {
 						if srv != nil {
 							srv.InvalidateIPLookupCache()
 						}
-					},
-					func() {
-						if srv != nil && srv.HealthHandler != nil {
-							srv.HealthHandler.RefreshHealthChecks()
+						warmDerivedCache(ctx, appCache, blLookup, geoMgr)
+					}
+					if srv != nil && srv.HealthHandler != nil {
+						srv.HealthHandler.RefreshHealthChecks()
+					}
+					return err
+				},
+			}); err != nil {
+				log.Printf("Warning: Failed to add geoip_update task: %v", err)
+			}
+			sslFailureVars := map[string]string{
+				"app_name":   projectName,
+				"app_url":    applicationURL(cfg),
+				"next_retry": "24h",
+			}
+			if err := sched.AddTask(&scheduler.Task{
+				ID:          "ssl_renewal",
+				Name:        "SSL Certificate Renewal",
+				Schedule:    scheduleFor("0 3 * * *", cfg.Scheduler.SSLRenewal),
+				Enabled:     true,
+				Timeout:     taskTimeout("ssl_renewal", cfg.Scheduler.SSLRenewal),
+				RetryOnFail: retryEnabled(false, cfg.Scheduler.SSLRenewal),
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.SSLRenewal),
+				OnFailure: func(taskErr error) {
+					if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.Has("ssl_renewal_failed") {
+						return
+					}
+					vars := make(map[string]string, len(sslFailureVars)+1)
+					for key, value := range sslFailureVars {
+						vars[key] = value
+					}
+					vars["error"] = taskErr.Error()
+					notifyCriticalTaskEmail("ssl_renewal", func() bool {
+						return notifyScheduledTaskEmail("ssl_renewal", func() bool {
+							return sendOperatorEmail(cfg, emailMgr, "ssl_renewal_failed", vars)
+						})
+					})
+				},
+				Fn: func(ctx context.Context) error {
+					domains := getSSLDomains()
+					if len(domains) == 0 {
+						return nil
+					}
+					log.Println("DEBUG scheduler: running ssl_renewal")
+					_, preNotAfter, preOK := sslMgr.CertExpiry(domains)
+					preDaysLeft := 0
+					if preOK {
+						preDaysLeft = int(time.Until(preNotAfter).Hours() / 24)
+						if preDaysLeft == 30 || preDaysLeft == 14 {
+							log.Printf("WARN SSL certificate expiring: domain=%s expires_in=%d expiry_date=%s", domains[0], preDaysLeft, preNotAfter.Format("2006-01-02"))
 						}
-					},
-				)
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add threat_update task: %v", err)
-		}
+						if isSSLCertificateUrgentWarningDay(preDaysLeft) {
+							log.Printf("WARN SSL certificate expiring: domain=%s expires_in=%d expiry_date=%s", domains[0], preDaysLeft, preNotAfter.Format("2006-01-02"))
+						}
+					}
+					wasExpiring := preOK && preDaysLeft <= 30
+					var renewErr error
+					if reissue, previousDomains, generation := takeSSLDomainReissue(); reissue {
+						domains = getSSLDomains()
+						renewErr = sslMgr.IssueCertificateContext(ctx, previousDomains, domains)
+						finishSSLDomainReissue(generation, renewErr)
+					} else {
+						renewErr = sslMgr.RenewIfExpiringContext(ctx, domains, 30)
+					}
+					if renewErr != nil {
+						certificateDomain := domains[0]
+						expiresIn, expiryDate := "unknown", "unknown"
+						if preOK {
+							expiresIn = fmt.Sprintf("%d", int(time.Until(preNotAfter).Hours()/24))
+							expiryDate = preNotAfter.Format("2006-01-02")
+						}
+						sslFailureVars["certificate_domain"] = certificateDomain
+						sslFailureVars["expires_in"] = expiresIn
+						sslFailureVars["expiry_date"] = expiryDate
+					}
+					// AI.md PART 17: only report an expiry-state notification when the
+					// cert was actually within the renewal threshold this run —
+					// otherwise RenewIfExpiring was a no-op and there's nothing to
+					// report. ssl_expiring fires when it's still within the threshold
+					// after the attempt (no renewal happened); ssl_renewed fires when
+					// it now expires further out (a renewal actually took place).
+					if wasExpiring && renewErr == nil {
+						if certificateDomain, notAfter, ok := sslMgr.CertExpiry(domains); ok {
+							daysLeft := int(time.Until(notAfter).Hours() / 24)
+							renewed := notAfter.After(preNotAfter.Add(24 * time.Hour))
+							if renewed {
+								log.Printf("INFO SSL certificate renewed: domain=%s valid_until=%s", certificateDomain, notAfter.Format("2006-01-02"))
+							}
+							vars := map[string]string{
+								"app_name":           projectName,
+								"app_url":            applicationURL(cfg),
+								"certificate_domain": certificateDomain,
+								"expires_in":         fmt.Sprintf("%d", daysLeft),
+								"expiry_date":        notAfter.Format("2006-01-02"),
+								"valid_until":        notAfter.Format("2006-01-02"),
+							}
+							if isSSLCertificateUrgentWarningDay(daysLeft) {
+								if cfg.Notify.Email.Events.Has("ssl_expiring") {
+									sendOperatorEmail(cfg, emailMgr, "ssl_expiring", vars)
+								}
+							}
+							sendSSLRenewedNotification(cfg, renewed, emailMgr != nil && emailMgr.IsEnabled(), vars, func(template string, data map[string]string) bool {
+								return sendOperatorEmail(cfg, emailMgr, template, data)
+							})
+						}
+					}
+					return renewErr
+				},
+			}); err != nil {
+				log.Printf("Warning: Failed to add ssl_renewal task: %v", err)
+			}
 
-		// cve_update: daily 05:00 (configurable)
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "cve_update",
-			Name:        "CVE Database Update",
-			Schedule:    scheduleFor("0 5 * * *", cfg.Scheduler.CVEUpdate),
-			Enabled:     enabledFor(true, cfg.Scheduler.CVEUpdate),
-			RetryOnFail: retryEnabled(true, cfg.Scheduler.CVEUpdate),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.CVEUpdate),
-			Timeout:     taskTimeout("cve_update", cfg.Scheduler.CVEUpdate),
-			Skippable:   true,
-			Fn: func(ctx context.Context) error {
-				log.Println("DEBUG scheduler: running cve_update")
-				err := cveMgr.UpdateContext(ctx)
-				if cfg.Data.Trivy.Enabled {
-					err = errors.Join(err, trivyMgr.UpdateContext(ctx))
+			// blocklist_update: daily 04:00 (configurable)
+			updateBlocklists := func(ctx context.Context, force bool) error {
+				currentCfg := config.GetCurrentServerConfig()
+				blDir := resolvePrivateDir(filepath.Join(*dataDir, "security", "blocklists"))
+				var err error
+				if currentCfg.Security.Blocklists.Enabled {
+					blMgr := blocklist.NewBlocklistManager(blDir, configuredBlocklistSources(currentCfg))
+					err = blMgr.UpdateContext(ctx, force)
+				}
+				if blLookup != nil {
+					loadErr := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(currentCfg), configuredBlocklistFormats(currentCfg))
+					if err == nil {
+						err = loadErr
+					}
+					if loadErr == nil {
+						warmDerivedCache(ctx, appCache, blLookup, geoMgr)
+					}
 				}
 				if srv != nil && srv.HealthHandler != nil {
 					srv.HealthHandler.RefreshHealthChecks()
 				}
 				return err
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add cve_update task: %v", err)
-		}
-
-		// update_check: daily 06:00 — check for newer version (configurable)
-		// Per AI.md PART 18 / PART 22: notify-only unless update.auto_install is true.
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "update_check",
-			Name:        "Update Check",
-			Schedule:    scheduleFor("0 6 * * *", cfg.Scheduler.UpdateCheck),
-			Enabled:     enabledFor(true, cfg.Scheduler.UpdateCheck),
-			Skippable:   true,
-			Timeout:     taskTimeout("update_check", cfg.Scheduler.UpdateCheck),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.UpdateCheck),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.UpdateCheck),
-			Fn: func(ctx context.Context) error {
-				log.Println("DEBUG scheduler: running update_check")
-				updateNotifiedPath := filepath.Join(dataDirPath, "update_notified_version")
-				branch := cfg.Update.Branch
-				if branch == "" {
-					branch = "stable"
-				}
-				release, err := updater.CheckForScheduledUpdate(ctx, Version, branch, buildEpoch(), cfg.Update.DeferDays)
-				if err != nil {
-					return fmt.Errorf("update_check: %w", err)
-				}
-				checkedVersion := Version
-				available := release != nil
-				if release != nil {
-					checkedVersion = strings.TrimPrefix(release.TagName, "v")
-				}
-				if stateErr := persistUpdateCheckState(ctx, serverDB, branch, Version, checkedVersion, available); stateErr != nil {
-					return fmt.Errorf("update_check: persist successful check: %w", stateErr)
-				}
-				if release == nil {
-					log.Println("DEBUG scheduler: update_check — already up to date")
-					return nil
-				}
-				latestVersion := strings.TrimPrefix(release.TagName, "v")
-				failedVersionPath := filepath.Join(dataDirPath, "update_failed_version")
-				// update_available is a state-change event, not a per-run report.
-				// The last notified version is persisted so a pending update
-				// does not re-notify on every daily run until it is installed.
-				alreadyNotified := readUpdateNotifiedVersion(updateNotifiedPath) == latestVersion
-				if !alreadyNotified {
-					// AI.md PART 17 lists "Update available" at WARN, not INFO.
-					log.Printf("WARN scheduler: update_check — update available: %s -> %s", Version, latestVersion)
-				}
-				// Per AI.md PART 22 (29592/29597): auto_install:false fires the
-				// update_available event; the email is off by default and gated
-				// by notify.email.events_update_available.
-				if !alreadyNotified && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateAvailable {
-					sendOperatorEmail(cfg, emailMgr, "update_available", map[string]string{
-						"app_name":        projectName,
-						"app_url":         cfg.Server.BaseURL,
-						"current_version": Version,
-						"new_version":     latestVersion,
-						"channel":         branch,
-						"command":         projectName + " --update yes",
-					})
-				}
-				if !alreadyNotified {
-					writeUpdateNotifiedVersion(updateNotifiedPath, latestVersion)
-				}
-				if cfg.Update.AutoInstall {
-					if readUpdateNotifiedVersion(failedVersionPath) == latestVersion {
-						log.Printf("scheduler: update_check — %s previously failed; waiting for a newer release", latestVersion)
-						return nil
-					}
-					if !paths.StartedElevated() || runtime.GOOS == "windows" && svc.IsRunningAsService() {
-						if logMgr != nil {
-							logMgr.WriteAuditEvent("", "update.install_skipped", "update", "warn", "success", "", map[string]any{"reason": "not_elevated", "version": latestVersion})
-						}
-						log.Printf("scheduler: update_check — auto-install skipped; install manually with %q", projectName+" --update yes")
-						return nil
-					}
-					log.Printf("scheduler: update_check — staging update %s", latestVersion)
-					stagedVersion, stageErr := updater.StageUpdate(ctx, release, dataDirPath, cfg.Cache.Dir)
-					if stageErr != nil {
-						if errors.Is(stageErr, updater.ErrUpdatePending) {
-							log.Printf("scheduler: update_check — %s remains pending until readiness finalizes", latestVersion)
-							return nil
-						}
-						writeUpdateNotifiedVersion(failedVersionPath, latestVersion)
-						if logMgr != nil {
-							logMgr.WriteAuditEvent("", "update.failed", "update", "error", "failure", "", map[string]any{"version": latestVersion, "error": stageErr.Error()})
-						}
-						if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateFailed {
-							sendOperatorEmail(cfg, emailMgr, "update_failed", updateFailureEmailVars(latestVersion, stageErr))
-						}
-						return fmt.Errorf("update staging failed: %w", stageErr)
-					}
-					if logMgr != nil {
-						logMgr.WriteAuditEvent("", "update.staged", "update", "info", "success", "", map[string]any{"version": stagedVersion})
-					}
-					if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateStaged {
-						sendOperatorEmail(cfg, emailMgr, "update_staged", map[string]string{
-							"app_name": projectName, "app_url": cfg.Server.BaseURL,
-							"current_version": Version, "new_version": stagedVersion, "channel": branch,
-						})
-					}
-					_ = os.Remove(failedVersionPath)
-					manager := svc.DetectServiceManager()
-					if !svc.IsRunningAsService() || manager == svc.ServiceOpenRC || manager == svc.ServiceSysVinit || manager == svc.ServiceBSDRC || manager == svc.ServiceContainer || manager == svc.ServiceUnknown {
-						log.Printf("Update staged: restart to apply version %s", stagedVersion)
-						return nil
-					}
-					updateRestartRequested.Store(true)
-					select {
-					case restartRequests <- struct{}{}:
-					default:
-					}
-				}
-				return nil
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add update_check task: %v", err)
-		}
-
-		// log_rotation: daily 00:00 — hand off to the log manager, which owns the
-		// open file descriptors. Rotating behind its back (renaming or removing
-		// the files directly) leaves every writer pointed at an unlinked inode.
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "log_rotation",
-			Name:        "Log Rotation",
-			Schedule:    scheduleFor("0 0 * * *", cfg.Scheduler.LogRotation),
-			Timezone:    "UTC",
-			Enabled:     true,
-			Timeout:     taskTimeout("log_rotation", cfg.Scheduler.LogRotation),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.LogRotation),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.LogRotation),
-			Fn: func(ctx context.Context) error {
-				log.Println("DEBUG scheduler: running log_rotation")
-				return logMgr.Rotate()
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add log_rotation task: %v", err)
-		}
-
-		// backup_daily: daily 02:00 (configurable)
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "backup_daily",
-			Name:        "Daily Backup",
-			Schedule:    scheduleFor("0 2 * * *", cfg.Scheduler.BackupDaily),
-			Enabled:     enabledFor(true, cfg.Scheduler.BackupDaily),
-			Skippable:   true,
-			Timeout:     taskTimeout("backup_daily", cfg.Scheduler.BackupDaily),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.BackupDaily),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.BackupDaily),
-			OnFailure: func(taskErr error) {
-				currentCfg := config.Get()
-				if currentCfg == nil {
-					currentCfg = cfg
-				}
-				notifyCriticalTaskEmail("backup_daily", func() bool {
-					return notifyScheduledTaskEmail("backup_daily", func() bool {
-						return notifyBackupFailed(currentCfg, emailMgr, projectName, taskErr)
-					})
-				})
-			},
-			Fn: func(ctx context.Context) error {
-				log.Println("INFO backup started: task=backup_daily")
-				currentCfg := config.Get()
-				if currentCfg == nil {
-					currentCfg = cfg
-				}
-
-				// AI.md PART 21: scheduled backups skip (with an audit log
-				// warning) when compliance mode blocks the encryption
-				// password source rather than failing the scheduler run.
-				backupPassword, pwErr := resolveBackupEncryptionPassword(currentCfg, false)
-				if pwErr != nil {
-					log.Printf("scheduler: backup_daily skipped: %v", pwErr)
-					if logMgr != nil {
-						if errors.Is(pwErr, config.ErrBackupPasswordUnreadable) {
-							logMgr.WriteAuditEvent("", "backup.password_unreadable", "backup", "error", "failure", "", map[string]any{
-								"reason": "configured backup password cannot be decrypted",
-							})
-						} else {
-							logMgr.WriteAuditEvent("", "backup.skipped_compliance", "backup", "warn", "failure", "", map[string]any{
-								"reason": pwErr.Error(),
-							})
-						}
-					}
-					return nil
-				}
-
-				backupDir, primaryErr, targetErr := backupTargets.target(backupServiceUser)
-				if targetErr != nil {
-					err := fmt.Errorf("backup directories unavailable: primary=%s fallback=%s: %w", backupTargets.Primary, backupTargets.Fallback, targetErr)
-					return backupDailyFailure(logMgr, err)
-				}
-				if primaryErr != nil {
-					log.Printf("WARN backup directory unavailable: primary=%s fallback=%s; using fallback", backupTargets.Primary, backupTargets.Fallback)
-				} else if syncErr := backupTargets.syncFallback(backupServiceUser); syncErr != nil {
-					log.Printf("WARN backup fallback sync deferred: %v", syncErr)
-				}
-				if err := os.MkdirAll(backupDir, backupDirectoryMode(paths.StartedElevated())); err != nil {
-					probeErr := backupDirectoryDiagnostic(backupDir, backupServiceUser, nil, err)
-					return backupDailyFailure(logMgr, probeErr)
-				}
-				if err := checkBackupDirectoryWritable(backupDir, backupServiceUser); err != nil {
-					return backupDailyFailure(logMgr, err)
-				}
-				if err := removeUnverifiedBackupArtifacts(backupDir); err != nil {
-					return backupDailyFailure(logMgr, fmt.Errorf("remove unverified artifacts: %w", err))
-				}
-				// AI.md PART 21 Backup Creation Flow step 2: check free disk
-				// space before creating the backup; skip (with audit log) if
-				// usage exceeds threshold or there isn't room for the backup.
-				if skip, reason := backupDiskSpaceExceeded(backupDir, currentCfg.Server.Maintenance.Cleanup.DiskThreshold, logMgr); skip {
-					log.Printf("scheduler: backup_daily skipped: %s", reason)
-					return nil
-				}
-
-				t0 := time.Now().UTC()
-				snapshotFiles, snapshotErr := prepareScheduledBackupSnapshot(currentCfg, configDir, *dataDir, dirs.DB, false, false)
-				if snapshotErr != nil {
-					return backupDailyFailure(logMgr, fmt.Errorf("capture snapshot: %w", snapshotErr))
-				}
-				ts := t0.Format("2006-01-02")
-				backupFile := filepath.Join(backupDir, fmt.Sprintf("ipgaze_backup_%s.tar.gz", ts))
-				if err := preserveExistingDailyFull(backupFile, t0); err != nil {
-					return backupDailyFailure(logMgr, fmt.Errorf("preserve existing full: %w", err))
-				}
-				// AI.md PART 21 requires the daily cumulative incremental to be
-				// captured against the previous full before today's new full.
-				fulls, listErr := listFullBackups(backupDir)
-				if listErr != nil {
-					return backupDailyFailure(logMgr, fmt.Errorf("list full backups: %w", listErr))
-				}
-				dailyFile := filepath.Join(backupDir, "ipgaze-daily.tar.gz")
-				dailyFinalFile := dailyFile
-				if backupPassword != "" {
-					dailyFinalFile += ".enc"
-				}
-				previousDaily, previousDailyErr := os.ReadFile(dailyFinalFile)
-				previousDailyExists := previousDailyErr == nil
-				if previousDailyErr != nil && !os.IsNotExist(previousDailyErr) {
-					return backupDailyFailure(logMgr, fmt.Errorf("read existing incremental: %w", previousDailyErr))
-				}
-				dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDir: currentCfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
-				baseCompatible := false
-				baseReason := ""
-				if len(fulls) > 0 {
-					baseCompatible, baseReason = inspectBackupBaseForIncremental(fulls[0].path, backupPassword, dailyLayout)
-				}
-				pairErr := runDailyBackupPair(
-					func() error {
-						if len(fulls) == 0 {
-							return nil
-						}
-						if !baseCompatible {
-							switch baseReason {
-							case "password_changed":
-								log.Printf("INFO backup_daily: backup password changed; skipped daily incremental and will create a new full")
-							case "corrupt_base":
-								log.Printf("WARN backup_daily: latest full %s has a malformed or corrupt base; skipped daily incremental and will create a new full", fulls[0].name)
-							default:
-								log.Printf("scheduler: backup_daily incremental skipped: latest full %s is not compatible with the incremental format", fulls[0].name)
-							}
-							return nil
-						}
-						if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, dailyFile, false, false, false, t0, fulls[0].path, snapshotFiles, logMgr, false); err != nil {
-							return err
-						}
-						if logMgr != nil {
-							logMgr.WriteAuditEvent("", "backup.daily_updated", "backup", "info", "success", "", map[string]any{
-								"filename": filepath.Base(dailyFile),
-								"since":    fulls[0].name,
-							})
-						}
-						return nil
-					},
-					func() error {
-						if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, t0, "", snapshotFiles, logMgr, false); err != nil {
-							return err
-						}
-						return backupTargets.recordSuccess(backupDir)
-					},
-					func() error {
-						return restoreBackupFile(dailyFinalFile, previousDaily, previousDailyExists)
-					},
-					func() {
-						applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
-					},
-				)
-				if pairErr != nil {
-					return backupDailyFailure(logMgr, pairErr)
-				}
-				log.Printf("INFO backup complete: task=backup_daily filename=%s", filepath.Base(backupFile))
-				notifyBackupComplete(currentCfg, emailMgr, projectName, backupFile)
-				return nil
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add backup_daily task: %v", err)
-		}
-
-		// backup_hourly: every hour — disabled by default (configurable)
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "backup_hourly",
-			Name:        "Hourly Backup",
-			Schedule:    scheduleFor("@hourly", cfg.Scheduler.BackupHourly),
-			Enabled:     enabledFor(false, cfg.Scheduler.BackupHourly),
-			Skippable:   true,
-			Timeout:     taskTimeout("backup_hourly", cfg.Scheduler.BackupHourly),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.BackupHourly),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.BackupHourly),
-			OnFailure: func(taskErr error) {
-				currentCfg := config.Get()
-				if currentCfg == nil {
-					currentCfg = cfg
-				}
-				notifyCriticalTaskEmail("backup_hourly", func() bool {
-					return notifyScheduledTaskEmail("backup_hourly", func() bool {
-						return notifyBackupFailed(currentCfg, emailMgr, projectName, taskErr)
-					})
-				})
-			},
-			Fn: func(ctx context.Context) error {
-				log.Println("INFO backup started: task=backup_hourly")
-				currentCfg := config.Get()
-				if currentCfg == nil {
-					currentCfg = cfg
-				}
-
-				backupPassword, pwErr := resolveBackupEncryptionPassword(currentCfg, false)
-				if pwErr != nil {
-					log.Printf("scheduler: backup_hourly skipped: %v", pwErr)
-					if logMgr != nil {
-						if errors.Is(pwErr, config.ErrBackupPasswordUnreadable) {
-							logMgr.WriteAuditEvent("", "backup.password_unreadable", "backup", "error", "failure", "", map[string]any{
-								"reason": "configured backup password cannot be decrypted",
-							})
-						} else {
-							logMgr.WriteAuditEvent("", "backup.skipped_compliance", "backup", "warn", "failure", "", map[string]any{
-								"reason": pwErr.Error(),
-							})
-						}
-					}
-					return nil
-				}
-
-				backupDir, primaryErr, targetErr := backupTargets.target(backupServiceUser)
-				if targetErr != nil {
-					return backupTaskFailure(logMgr, "backup_hourly", fmt.Errorf("backup directories unavailable: primary=%s fallback=%s: %w", backupTargets.Primary, backupTargets.Fallback, targetErr))
-				}
-				if primaryErr != nil {
-					log.Printf("WARN backup directory unavailable: primary=%s fallback=%s; using fallback", backupTargets.Primary, backupTargets.Fallback)
-				} else if syncErr := backupTargets.syncFallback(backupServiceUser); syncErr != nil {
-					log.Printf("WARN backup fallback sync deferred: %v", syncErr)
-				}
-				if err := os.MkdirAll(backupDir, 0o755); err != nil {
-					return backupTaskFailure(logMgr, "backup_hourly", fmt.Errorf("create dir: %w", err))
-				}
-				if skip, reason := backupDiskSpaceExceeded(backupDir, currentCfg.Server.Maintenance.Cleanup.DiskThreshold, logMgr); skip {
-					log.Printf("scheduler: backup_hourly skipped: %s", reason)
-					return nil
-				}
-				fulls, listErr := listFullBackups(backupDir)
-				if listErr != nil {
-					return backupTaskFailure(logMgr, "backup_hourly", fmt.Errorf("list full backups: %w", listErr))
-				}
-				hourlyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDir: currentCfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
-				if len(fulls) == 0 || !backupBaseSupportsIncremental(fulls[0].path, currentCfg, hourlyLayout) {
-					log.Println("scheduler: backup_hourly skipped: no compatible full backup exists yet")
-					return nil
-				}
-				backupFile := filepath.Join(backupDir, "ipgaze-hourly.tar.gz")
-				if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, time.Now().UTC(), fulls[0].path, nil, logMgr, false); err != nil {
-					return backupTaskFailure(logMgr, "backup_hourly", err)
-				}
-				if err := backupTargets.recordSuccess(backupDir); err != nil {
-					return backupTaskFailure(logMgr, "backup_hourly", fmt.Errorf("backup.state update: %w", err))
-				}
-				applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
-				log.Printf("INFO backup complete: task=backup_hourly filename=%s", filepath.Base(backupFile))
-				notifyBackupComplete(currentCfg, emailMgr, projectName, backupFile)
-				return nil
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add backup_hourly task: %v", err)
-		}
-
-	}
-
-	// tor_health probes Tor without allowing an overlay failure to block,
-	// restart, or fail the clearnet server.
-	// Registered here rather than at spawn time because the scheduler is
-	// created after the drop.
-	if torAvailable && sched != nil {
-		if err := sched.AddTask(&scheduler.Task{
-			ID:          "tor_health",
-			Name:        "Tor Health Check",
-			Schedule:    scheduleFor("@every 10m", cfg.Scheduler.TorHealth),
-			Enabled:     true,
-			Timeout:     taskTimeout("tor_health", cfg.Scheduler.TorHealth),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.TorHealth),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.TorHealth),
-			Fn: func(ctx context.Context) error {
-				if schedulerServerAlreadyRunning {
-					return checkSchedulerFeatureHealth(ctx, *port, cfg, "tor")
-				}
-				return torMgr.HealthCheckContext(ctx)
-			},
-		}); err != nil {
-			log.Printf("Warning: Failed to add tor_health task: %v", err)
-		}
-	}
-
-	// Initialize I2P per AI.md PART 31.2. Its default is enabled in
-	// containers and disabled elsewhere; initialization runs in the background.
-	i2pLogDir := dirs.Logs
-	if envLog := os.Getenv("LOG_DIR"); envLog != "" {
-		i2pLogDir = envLog
-	}
-	i2pMgr := i2p.NewI2PManager(i2p.I2PServiceConfig{
-		ConfigDir:        configDir,
-		DataDir:          *dataDir,
-		LogDir:           i2pLogDir,
-		Enabled:          cfg.Server.I2P.Enabled,
-		Binary:           cfg.Server.I2P.Binary,
-		SAMAddress:       cfg.Server.I2P.SAMAddress,
-		VirtualPort:      cfg.Server.I2P.VirtualPort,
-		InboundLength:    cfg.Server.I2P.InboundLength,
-		OutboundLength:   cfg.Server.I2P.OutboundLength,
-		InboundQuantity:  cfg.Server.I2P.InboundQuantity,
-		OutboundQuantity: cfg.Server.I2P.OutboundQuantity,
-		SignatureType:    cfg.Server.I2P.SignatureType,
-		BootstrapTimeout: cfg.Server.I2P.BootstrapTimeout,
-	})
-	if emailMgr != nil {
-		setEmailNetworkAddress(emailMgr, "onion", torMgr.GetHostname())
-		setEmailNetworkAddress(emailMgr, "i2p", i2pMgr.GetHostname())
-		torMgr.AddAddressHandler(func(address string) { setEmailNetworkAddress(emailMgr, "onion", address) })
-		i2pMgr.AddAddressHandler(func(address string) { setEmailNetworkAddress(emailMgr, "i2p", address) })
-	}
-	if cfg.Server.I2P.Enabled && !schedulerServerAlreadyRunning {
-		if sched != nil {
+			}
 			if err := sched.AddTask(&scheduler.Task{
-				ID:          "i2p_health",
-				Name:        "I2P Health Check",
-				Schedule:    scheduleFor("@every 10m", cfg.Scheduler.I2PHealth),
-				Enabled:     true,
-				Timeout:     taskTimeout("i2p_health", cfg.Scheduler.I2PHealth),
-				RetryOnFail: retryEnabled(false, cfg.Scheduler.I2PHealth),
-				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.I2PHealth),
+				ID:          "blocklist_update",
+				Name:        "IP Blocklist Update",
+				Schedule:    scheduleFor("0 4 * * *", cfg.Scheduler.BlocklistUpdate),
+				Enabled:     enabledFor(true, cfg.Scheduler.BlocklistUpdate),
+				RetryOnFail: retryEnabled(true, cfg.Scheduler.BlocklistUpdate),
+				RetryDelay:  retryDelay(time.Hour, cfg.Scheduler.BlocklistUpdate),
+				Timeout:     taskTimeout("blocklist_update", cfg.Scheduler.BlocklistUpdate),
+				Skippable:   true,
 				Fn: func(ctx context.Context) error {
-					if schedulerServerAlreadyRunning {
-						return checkSchedulerFeatureHealth(ctx, *port, cfg, "i2p")
-					}
-					return i2pMgr.HealthCheckContext(ctx)
+					log.Println("DEBUG scheduler: running blocklist_update")
+					return updateBlocklists(ctx, false)
+				},
+				ManualFn: func(ctx context.Context) error {
+					log.Println("DEBUG scheduler: manually forcing blocklist_update")
+					return updateBlocklists(ctx, true)
 				},
 			}); err != nil {
-				log.Printf("Warning: Failed to add i2p_health task: %v", err)
+				log.Printf("Warning: Failed to add blocklist_update task: %v", err)
+			}
+
+			if err := sched.AddTask(&scheduler.Task{
+				ID:          "security_cleanup",
+				Name:        "Security Data Cleanup",
+				Schedule:    scheduleFor("30 3 * * *", cfg.Scheduler.SecurityCleanup),
+				Enabled:     true,
+				Timeout:     taskTimeout("security_cleanup", cfg.Scheduler.SecurityCleanup),
+				RetryOnFail: retryEnabled(false, cfg.Scheduler.SecurityCleanup),
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.SecurityCleanup),
+				Fn: func(ctx context.Context) error {
+					currentCfg := config.GetCurrentServerConfig()
+					if currentCfg == nil {
+						currentCfg = cfg
+					}
+					return cleanupSecurityData(ctx, activeServerDB.Load(), configDir, currentCfg.Security.Reports.RetentionDays, currentCfg, time.Now())
+				},
+			}); err != nil {
+				log.Printf("Warning: Failed to add security_cleanup task: %v", err)
+			}
+
+			if err := sched.AddTask(&scheduler.Task{
+				ID:          "cookie_key_rotation",
+				Name:        "Cookie Signing Key Rotation",
+				Schedule:    scheduleFor("20 3 * * *", cfg.Scheduler.CookieKeyRotation),
+				Enabled:     true,
+				Timeout:     taskTimeout("cookie_key_rotation", cfg.Scheduler.CookieKeyRotation),
+				RetryOnFail: false,
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.CookieKeyRotation),
+				Fn: func(ctx context.Context) error {
+					currentDB := activeServerDB.Load()
+					rotated, err := security.RotateSecretIfDueContext(ctx, currentDB, security.SecretCookieSigningKey, 90*24*time.Hour, time.Now())
+					if err != nil {
+						return err
+					}
+					if rotated && logMgr != nil {
+						logMgr.WriteAudit(applog.AuditEvent{
+							Event:    "security.cookie_signing_key_rotated",
+							Source:   "scheduler",
+							Category: "security",
+							Severity: "info",
+							Actor:    applog.AuditActor{Type: "system"},
+							Details:  map[string]any{"recovered": false},
+							Result:   "success",
+							Reason:   "scheduled 90-day rotation",
+						})
+					}
+					if _, err := security.RotateSecretIfDueContext(ctx, currentDB, security.SecretCSRFTokenSecret, 180*24*time.Hour, time.Now()); err != nil {
+						return err
+					}
+					return nil
+				},
+			}); err != nil {
+				log.Printf("Warning: Failed to add cookie_key_rotation task: %v", err)
+			}
+
+			// cve_update: daily 05:00 (configurable)
+			if err := sched.AddTask(&scheduler.Task{
+				ID:          "cve_update",
+				Name:        "CVE Database Update",
+				Schedule:    scheduleFor("0 5 * * *", cfg.Scheduler.CVEUpdate),
+				Enabled:     enabledFor(true, cfg.Scheduler.CVEUpdate),
+				RetryOnFail: retryEnabled(true, cfg.Scheduler.CVEUpdate),
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.CVEUpdate),
+				Timeout:     taskTimeout("cve_update", cfg.Scheduler.CVEUpdate),
+				Skippable:   true,
+				Fn: func(ctx context.Context) error {
+					log.Println("DEBUG scheduler: running cve_update")
+					err := cveMgr.UpdateContext(ctx)
+					if cfg.Data.Trivy.Enabled {
+						err = errors.Join(err, trivyMgr.UpdateContext(ctx))
+					}
+					if srv != nil && srv.HealthHandler != nil {
+						srv.HealthHandler.RefreshHealthChecks()
+					}
+					return err
+				},
+			}); err != nil {
+				log.Printf("Warning: Failed to add cve_update task: %v", err)
+			}
+
+			// update_check: daily 06:00 — check for newer version (configurable)
+			// Per AI.md PART 18 / PART 22: notify-only unless update.auto_install is true.
+			if err := sched.AddTask(&scheduler.Task{
+				ID:          "update_check",
+				Name:        "Update Check",
+				Schedule:    scheduleFor("0 6 * * *", cfg.Scheduler.UpdateCheck),
+				Enabled:     enabledFor(true, cfg.Scheduler.UpdateCheck),
+				Skippable:   true,
+				Timeout:     taskTimeout("update_check", cfg.Scheduler.UpdateCheck),
+				RetryOnFail: retryEnabled(false, cfg.Scheduler.UpdateCheck),
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.UpdateCheck),
+				Fn: func(ctx context.Context) error {
+					log.Println("DEBUG scheduler: running update_check")
+					updateNotifiedPath := filepath.Join(dataDirPath, "update_notified_version")
+					branch := cfg.Update.Branch
+					if branch == "" {
+						branch = "stable"
+					}
+					release, err := updater.CheckForScheduledUpdate(ctx, Version, branch, buildEpoch(), cfg.Update.DeferDays)
+					if err != nil {
+						return fmt.Errorf("update_check: %w", err)
+					}
+					checkedVersion := Version
+					available := release != nil
+					if release != nil {
+						checkedVersion = strings.TrimPrefix(release.TagName, "v")
+					}
+					if stateErr := persistUpdateCheckState(ctx, serverDB, branch, Version, checkedVersion, available); stateErr != nil {
+						return fmt.Errorf("update_check: persist successful check: %w", stateErr)
+					}
+					if release == nil {
+						log.Println("DEBUG scheduler: update_check — already up to date")
+						return nil
+					}
+					latestVersion := strings.TrimPrefix(release.TagName, "v")
+					failedVersionPath := filepath.Join(dataDirPath, "update_failed_version")
+					// update_available is a state-change event, not a per-run report.
+					// The last notified version is persisted so a pending update
+					// does not re-notify on every daily run until it is installed.
+					alreadyNotified := readUpdateNotifiedVersion(updateNotifiedPath) == latestVersion
+					if !alreadyNotified {
+						// AI.md PART 17 lists "Update available" at WARN, not INFO.
+						log.Printf("WARN scheduler: update_check — update available: %s -> %s", Version, latestVersion)
+					}
+					// Per AI.md PART 22 (29592/29597): auto_install:false fires the
+					// update_available event; the email is off by default and gated
+					// by notify.email.events.
+					if !alreadyNotified && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Has("update_available") {
+						sendOperatorEmail(cfg, emailMgr, "update_available", map[string]string{
+							"app_name":        projectName,
+							"app_url":         cfg.Server.BasePath,
+							"current_version": Version,
+							"new_version":     latestVersion,
+							"channel":         branch,
+							"command":         projectName + " --update yes",
+						})
+					}
+					if !alreadyNotified {
+						writeUpdateNotifiedVersion(updateNotifiedPath, latestVersion)
+					}
+					if cfg.Update.AutoInstall {
+						if readUpdateNotifiedVersion(failedVersionPath) == latestVersion {
+							log.Printf("scheduler: update_check — %s previously failed; waiting for a newer release", latestVersion)
+							return nil
+						}
+						if !paths.StartedElevated() || runtime.GOOS == "windows" && svc.IsRunningAsService() {
+							if logMgr != nil {
+								logMgr.WriteAuditEvent("", "update.install_skipped", "update", "warn", "success", "", map[string]any{"reason": "not_elevated", "version": latestVersion})
+							}
+							log.Printf("scheduler: update_check — auto-install skipped; install manually with %q", projectName+" --update yes")
+							return nil
+						}
+						log.Printf("scheduler: update_check — staging update %s", latestVersion)
+						stagedVersion, stageErr := updater.StageUpdate(ctx, release, dataDirPath, cfg.Cache.Dir)
+						if stageErr != nil {
+							if errors.Is(stageErr, updater.ErrUpdatePending) {
+								log.Printf("scheduler: update_check — %s remains pending until readiness finalizes", latestVersion)
+								return nil
+							}
+							writeUpdateNotifiedVersion(failedVersionPath, latestVersion)
+							if logMgr != nil {
+								logMgr.WriteAuditEvent("", "update.failed", "update", "error", "failure", "", map[string]any{"version": latestVersion, "error": stageErr.Error()})
+							}
+							if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Has("update_failed") {
+								sendOperatorEmail(cfg, emailMgr, "update_failed", updateFailureEmailVars(latestVersion, stageErr))
+							}
+							return fmt.Errorf("update staging failed: %w", stageErr)
+						}
+						if logMgr != nil {
+							logMgr.WriteAuditEvent("", "update.staged", "update", "info", "success", "", map[string]any{"version": stagedVersion})
+						}
+						if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Has("update_staged") {
+							sendOperatorEmail(cfg, emailMgr, "update_staged", map[string]string{
+								"app_name": projectName, "app_url": cfg.Server.BasePath,
+								"current_version": Version, "new_version": stagedVersion, "channel": branch,
+							})
+						}
+						_ = os.Remove(failedVersionPath)
+						manager := svc.DetectServiceManager()
+						if !svc.IsRunningAsService() || manager == svc.ServiceOpenRC || manager == svc.ServiceSysVinit || manager == svc.ServiceBSDRC || manager == svc.ServiceContainer || manager == svc.ServiceUnknown {
+							log.Printf("Update staged: restart to apply version %s", stagedVersion)
+							return nil
+						}
+						updateRestartRequested.Store(true)
+						select {
+						case restartRequests <- struct{}{}:
+						default:
+						}
+					}
+					return nil
+				},
+			}); err != nil {
+				log.Printf("Warning: Failed to add update_check task: %v", err)
+			}
+
+			// log_rotation: daily 00:00 — hand off to the log manager, which owns the
+			// open file descriptors. Rotating behind its back (renaming or removing
+			// the files directly) leaves every writer pointed at an unlinked inode.
+			if err := sched.AddTask(&scheduler.Task{
+				ID:          "log_rotation",
+				Name:        "Log Rotation",
+				Schedule:    scheduleFor("0 0 * * *", cfg.Scheduler.LogRotation),
+				Timezone:    "UTC",
+				Enabled:     true,
+				Timeout:     taskTimeout("log_rotation", cfg.Scheduler.LogRotation),
+				RetryOnFail: retryEnabled(false, cfg.Scheduler.LogRotation),
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.LogRotation),
+				Fn: func(ctx context.Context) error {
+					log.Println("DEBUG scheduler: running log_rotation")
+					return logMgr.Rotate()
+				},
+			}); err != nil {
+				log.Printf("Warning: Failed to add log_rotation task: %v", err)
+			}
+
+			// backup_daily: daily 02:00 (configurable)
+			if err := sched.AddTask(&scheduler.Task{
+				ID:          "backup_daily",
+				Name:        "Daily Backup",
+				Schedule:    scheduleFor("0 2 * * *", cfg.Scheduler.BackupDaily),
+				Enabled:     enabledFor(true, cfg.Scheduler.BackupDaily),
+				Skippable:   true,
+				Timeout:     taskTimeout("backup_daily", cfg.Scheduler.BackupDaily),
+				RetryOnFail: retryEnabled(false, cfg.Scheduler.BackupDaily),
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.BackupDaily),
+				OnFailure: func(taskErr error) {
+					currentCfg := config.GetCurrentServerConfig()
+					if currentCfg == nil {
+						currentCfg = cfg
+					}
+					notifyCriticalTaskEmail("backup_daily", func() bool {
+						return notifyScheduledTaskEmail("backup_daily", func() bool {
+							return notifyBackupFailed(currentCfg, emailMgr, projectName, taskErr)
+						})
+					})
+				},
+				Fn: func(ctx context.Context) error {
+					log.Println("INFO backup started: task=backup_daily")
+					currentCfg := config.GetCurrentServerConfig()
+					if currentCfg == nil {
+						currentCfg = cfg
+					}
+
+					// AI.md PART 21: scheduled backups skip (with an audit log
+					// warning) when compliance mode blocks the encryption
+					// password source rather than failing the scheduler run.
+					backupPassword, pwErr := resolveBackupEncryptionPassword(currentCfg, false)
+					if pwErr != nil {
+						log.Printf("scheduler: backup_daily skipped: %v", pwErr)
+						if logMgr != nil {
+							if errors.Is(pwErr, config.ErrBackupPasswordUnreadable) {
+								logMgr.WriteAuditEvent("", "backup.password_unreadable", "backup", "error", "failure", "", map[string]any{
+									"reason": "configured backup password cannot be decrypted",
+								})
+							} else {
+								logMgr.WriteAuditEvent("", "backup.skipped_compliance", "backup", "warn", "failure", "", map[string]any{
+									"reason": pwErr.Error(),
+								})
+							}
+						}
+						return nil
+					}
+
+					backupDir, primaryErr, targetErr := backupTargets.target(backupServiceUser)
+					if targetErr != nil {
+						err := fmt.Errorf("backup directories unavailable: primary=%s fallback=%s: %w", backupTargets.Primary, backupTargets.Fallback, targetErr)
+						return backupDailyFailure(logMgr, err)
+					}
+					if primaryErr != nil {
+						log.Printf("WARN backup directory unavailable: primary=%s fallback=%s; using fallback", backupTargets.Primary, backupTargets.Fallback)
+					} else if syncErr := backupTargets.syncFallback(backupServiceUser); syncErr != nil {
+						log.Printf("WARN backup fallback sync deferred: %v", syncErr)
+					}
+					if err := os.MkdirAll(backupDir, backupDirectoryMode(paths.StartedElevated())); err != nil {
+						probeErr := backupDirectoryDiagnostic(backupDir, backupServiceUser, nil, err)
+						return backupDailyFailure(logMgr, probeErr)
+					}
+					if err := checkBackupDirectoryWritable(backupDir, backupServiceUser); err != nil {
+						return backupDailyFailure(logMgr, err)
+					}
+					if err := removeUnverifiedBackupArtifacts(backupDir); err != nil {
+						return backupDailyFailure(logMgr, fmt.Errorf("remove unverified artifacts: %w", err))
+					}
+					// AI.md PART 21 Backup Creation Flow step 2: check free disk
+					// space before creating the backup; skip (with audit log) if
+					// usage exceeds threshold or there isn't room for the backup.
+					if skip, reason := backupDiskSpaceExceeded(backupDir, currentCfg.Server.Maintenance.Cleanup.DiskThreshold, logMgr); skip {
+						log.Printf("scheduler: backup_daily skipped: %s", reason)
+						return nil
+					}
+
+					t0 := time.Now().UTC()
+					snapshotFiles, snapshotErr := prepareScheduledBackupSnapshot(currentCfg, configDir, *dataDir, dirs.DB, false, false)
+					if snapshotErr != nil {
+						return backupDailyFailure(logMgr, fmt.Errorf("capture snapshot: %w", snapshotErr))
+					}
+					ts := t0.Format("2006-01-02")
+					backupFile := filepath.Join(backupDir, fmt.Sprintf("ipgaze_backup_%s.tar.gz", ts))
+					if err := preserveExistingDailyFull(backupFile, t0); err != nil {
+						return backupDailyFailure(logMgr, fmt.Errorf("preserve existing full: %w", err))
+					}
+					// AI.md PART 21 requires the daily cumulative incremental to be
+					// captured against the previous full before today's new full.
+					fulls, listErr := listFullBackups(backupDir)
+					if listErr != nil {
+						return backupDailyFailure(logMgr, fmt.Errorf("list full backups: %w", listErr))
+					}
+					dailyFile := filepath.Join(backupDir, "ipgaze-daily.tar.gz")
+					dailyFinalFile := dailyFile
+					if backupPassword != "" {
+						dailyFinalFile += ".enc"
+					}
+					previousDaily, previousDailyErr := os.ReadFile(dailyFinalFile)
+					previousDailyExists := previousDailyErr == nil
+					if previousDailyErr != nil && !os.IsNotExist(previousDailyErr) {
+						return backupDailyFailure(logMgr, fmt.Errorf("read existing incremental: %w", previousDailyErr))
+					}
+					dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDir: currentCfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
+					baseCompatible := false
+					baseReason := ""
+					if len(fulls) > 0 {
+						baseCompatible, baseReason = inspectBackupBaseForIncremental(fulls[0].path, backupPassword, dailyLayout)
+					}
+					pairErr := runDailyBackupPair(
+						func() error {
+							if len(fulls) == 0 {
+								return nil
+							}
+							if !baseCompatible {
+								switch baseReason {
+								case "password_changed":
+									log.Printf("INFO backup_daily: backup password changed; skipped daily incremental and will create a new full")
+								case "corrupt_base":
+									log.Printf("WARN backup_daily: latest full %s has a malformed or corrupt base; skipped daily incremental and will create a new full", fulls[0].name)
+								default:
+									log.Printf("scheduler: backup_daily incremental skipped: latest full %s is not compatible with the incremental format", fulls[0].name)
+								}
+								return nil
+							}
+							if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, dailyFile, false, false, false, t0, fulls[0].path, snapshotFiles, logMgr, false); err != nil {
+								return err
+							}
+							if logMgr != nil {
+								logMgr.WriteAuditEvent("", "backup.daily_updated", "backup", "info", "success", "", map[string]any{
+									"filename": filepath.Base(dailyFile),
+									"since":    fulls[0].name,
+								})
+							}
+							return nil
+						},
+						func() error {
+							if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, t0, "", snapshotFiles, logMgr, false); err != nil {
+								return err
+							}
+							return backupTargets.recordSuccess(backupDir)
+						},
+						func() error {
+							return restoreBackupFile(dailyFinalFile, previousDaily, previousDailyExists)
+						},
+						func() {
+							applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
+						},
+					)
+					if pairErr != nil {
+						return backupDailyFailure(logMgr, pairErr)
+					}
+					log.Printf("INFO backup complete: task=backup_daily filename=%s", filepath.Base(backupFile))
+					notifyBackupComplete(currentCfg, emailMgr, projectName, backupFile)
+					return nil
+				},
+			}); err != nil {
+				log.Printf("Warning: Failed to add backup_daily task: %v", err)
+			}
+
+			// backup_hourly: every hour — disabled by default (configurable)
+			if err := sched.AddTask(&scheduler.Task{
+				ID:          "backup_hourly",
+				Name:        "Hourly Backup",
+				Schedule:    scheduleFor("@hourly", cfg.Scheduler.BackupHourly),
+				Enabled:     enabledFor(false, cfg.Scheduler.BackupHourly),
+				Skippable:   true,
+				Timeout:     taskTimeout("backup_hourly", cfg.Scheduler.BackupHourly),
+				RetryOnFail: retryEnabled(false, cfg.Scheduler.BackupHourly),
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.BackupHourly),
+				OnFailure: func(taskErr error) {
+					currentCfg := config.GetCurrentServerConfig()
+					if currentCfg == nil {
+						currentCfg = cfg
+					}
+					notifyCriticalTaskEmail("backup_hourly", func() bool {
+						return notifyScheduledTaskEmail("backup_hourly", func() bool {
+							return notifyBackupFailed(currentCfg, emailMgr, projectName, taskErr)
+						})
+					})
+				},
+				Fn: func(ctx context.Context) error {
+					log.Println("INFO backup started: task=backup_hourly")
+					currentCfg := config.GetCurrentServerConfig()
+					if currentCfg == nil {
+						currentCfg = cfg
+					}
+
+					backupPassword, pwErr := resolveBackupEncryptionPassword(currentCfg, false)
+					if pwErr != nil {
+						log.Printf("scheduler: backup_hourly skipped: %v", pwErr)
+						if logMgr != nil {
+							if errors.Is(pwErr, config.ErrBackupPasswordUnreadable) {
+								logMgr.WriteAuditEvent("", "backup.password_unreadable", "backup", "error", "failure", "", map[string]any{
+									"reason": "configured backup password cannot be decrypted",
+								})
+							} else {
+								logMgr.WriteAuditEvent("", "backup.skipped_compliance", "backup", "warn", "failure", "", map[string]any{
+									"reason": pwErr.Error(),
+								})
+							}
+						}
+						return nil
+					}
+
+					backupDir, primaryErr, targetErr := backupTargets.target(backupServiceUser)
+					if targetErr != nil {
+						return backupTaskFailure(logMgr, "backup_hourly", fmt.Errorf("backup directories unavailable: primary=%s fallback=%s: %w", backupTargets.Primary, backupTargets.Fallback, targetErr))
+					}
+					if primaryErr != nil {
+						log.Printf("WARN backup directory unavailable: primary=%s fallback=%s; using fallback", backupTargets.Primary, backupTargets.Fallback)
+					} else if syncErr := backupTargets.syncFallback(backupServiceUser); syncErr != nil {
+						log.Printf("WARN backup fallback sync deferred: %v", syncErr)
+					}
+					if err := os.MkdirAll(backupDir, 0o755); err != nil {
+						return backupTaskFailure(logMgr, "backup_hourly", fmt.Errorf("create dir: %w", err))
+					}
+					if skip, reason := backupDiskSpaceExceeded(backupDir, currentCfg.Server.Maintenance.Cleanup.DiskThreshold, logMgr); skip {
+						log.Printf("scheduler: backup_hourly skipped: %s", reason)
+						return nil
+					}
+					fulls, listErr := listFullBackups(backupDir)
+					if listErr != nil {
+						return backupTaskFailure(logMgr, "backup_hourly", fmt.Errorf("list full backups: %w", listErr))
+					}
+					hourlyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDir: currentCfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
+					if len(fulls) == 0 || !backupBaseSupportsIncremental(fulls[0].path, currentCfg, hourlyLayout) {
+						log.Println("scheduler: backup_hourly skipped: no compatible full backup exists yet")
+						return nil
+					}
+					backupFile := filepath.Join(backupDir, "ipgaze-hourly.tar.gz")
+					if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, time.Now().UTC(), fulls[0].path, nil, logMgr, false); err != nil {
+						return backupTaskFailure(logMgr, "backup_hourly", err)
+					}
+					if err := backupTargets.recordSuccess(backupDir); err != nil {
+						return backupTaskFailure(logMgr, "backup_hourly", fmt.Errorf("backup.state update: %w", err))
+					}
+					applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
+					log.Printf("INFO backup complete: task=backup_hourly filename=%s", filepath.Base(backupFile))
+					notifyBackupComplete(currentCfg, emailMgr, projectName, backupFile)
+					return nil
+				},
+			}); err != nil {
+				log.Printf("Warning: Failed to add backup_hourly task: %v", err)
+			}
+
+		}
+
+		// tor_health probes Tor without allowing an overlay failure to block,
+		// restart, or fail the clearnet server.
+		// Registered here rather than at spawn time because the scheduler is
+		// created after the drop.
+		if torAvailable && sched != nil {
+			if err := sched.AddTask(&scheduler.Task{
+				ID:          "tor_health",
+				Name:        "Tor Health Check",
+				Schedule:    scheduleFor("@every 10m", cfg.Scheduler.TorHealth),
+				Enabled:     true,
+				Timeout:     taskTimeout("tor_health", cfg.Scheduler.TorHealth),
+				RetryOnFail: retryEnabled(false, cfg.Scheduler.TorHealth),
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.TorHealth),
+				Fn: func(ctx context.Context) error {
+					if schedulerServerAlreadyRunning {
+						return checkSchedulerFeatureHealth(ctx, *port, cfg, "tor")
+					}
+					return runSchedulerOverlayHealth(ctx, torMgr)
+				},
+			}); err != nil {
+				log.Printf("Warning: Failed to add tor_health task: %v", err)
 			}
 		}
+
+		// Initialize I2P per AI.md PART 31.2. Its default is enabled in
+		// containers and disabled elsewhere; initialization runs in the background.
+		i2pLogDir = dirs.Logs
+		if envLog := os.Getenv("LOG_DIR"); envLog != "" {
+			i2pLogDir = envLog
+		}
+		i2pMgr = i2p.NewI2PManager(i2p.I2PServiceConfig{
+			ConfigDir:        configDir,
+			DataDir:          *dataDir,
+			LogDir:           i2pLogDir,
+			Enabled:          cfg.Server.I2P.Enabled,
+			Binary:           cfg.Server.I2P.Binary,
+			SAMAddress:       cfg.Server.I2P.SAMAddress,
+			VirtualPort:      cfg.Server.I2P.VirtualPort,
+			InboundLength:    cfg.Server.I2P.InboundLength,
+			OutboundLength:   cfg.Server.I2P.OutboundLength,
+			InboundQuantity:  cfg.Server.I2P.InboundQuantity,
+			OutboundQuantity: cfg.Server.I2P.OutboundQuantity,
+			SignatureType:    cfg.Server.I2P.SignatureType,
+			BootstrapTimeout: cfg.Server.I2P.BootstrapTimeout,
+		})
+		if emailMgr != nil {
+			setEmailNetworkAddress(emailMgr, "onion", torMgr.GetHostname())
+			setEmailNetworkAddress(emailMgr, "i2p", i2pMgr.GetHostname())
+			torMgr.AddAddressHandler(func(address string) { setEmailNetworkAddress(emailMgr, "onion", address) })
+			i2pMgr.AddAddressHandler(func(address string) { setEmailNetworkAddress(emailMgr, "i2p", address) })
+		}
+		if cfg.Server.I2P.Enabled && !schedulerServerAlreadyRunning {
+			if sched != nil {
+				if err := sched.AddTask(&scheduler.Task{
+					ID:          "i2p_health",
+					Name:        "I2P Health Check",
+					Schedule:    scheduleFor("@every 10m", cfg.Scheduler.I2PHealth),
+					Enabled:     true,
+					Timeout:     taskTimeout("i2p_health", cfg.Scheduler.I2PHealth),
+					RetryOnFail: retryEnabled(false, cfg.Scheduler.I2PHealth),
+					RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.I2PHealth),
+					Fn: func(ctx context.Context) error {
+						if schedulerServerAlreadyRunning {
+							return checkSchedulerFeatureHealth(ctx, *port, cfg, "i2p")
+						}
+						return runSchedulerOverlayHealth(ctx, i2pMgr)
+					},
+				}); err != nil {
+					log.Printf("Warning: Failed to add i2p_health task: %v", err)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Setup signal handling
@@ -2413,23 +2231,35 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// the windows/amd64 and windows/arm64 release builds.
 	// Watch server.yml for external edits and hot-reload or flag
 	// restart-required settings per AI.md PART 12.
-	configMgr := config.NewConfigManager(configPath)
+	var configMgr *config.ConfigManager
+	if err := runStartupOperation(ctx, startupStepWatchers, observeStartupStep, func(context.Context) error {
+		configMgr = config.NewConfigManager(configPath)
+		return nil
+	}); err != nil {
+		return err
+	}
 	var stopConfigWatch func()
 
 	r := geoMgr.Reader()
 	// Initialize the cache backend from the persisted configuration.
-	appCache, cacheErr := cache.NewCache(cfg.Cache)
-	cacheStartupFailed := cacheErr != nil
-	if cacheErr != nil {
-		if cfg.Cache.URL != "" {
-			log.Printf("warn: cache.url: cache backend initialization failed; using memory fallback")
-		} else {
-			log.Printf("warn: cache: cache backend initialization failed; using memory fallback")
+	var cacheErr error
+	if err := runStartupOperation(ctx, startupStepTaskSetup, observeStartupStep, func(context.Context) error {
+		appCache, cacheErr = cache.NewCache(cfg.Cache)
+		if cacheErr != nil {
+			if cfg.Cache.URL != "" {
+				log.Printf("warn: db.cache.url: cache backend initialization failed; using memory fallback")
+			} else {
+				log.Printf("warn: cache: cache backend initialization failed; using memory fallback")
+			}
+			appCache, _ = cache.NewCache(config.CacheConfig{Type: "memory"})
 		}
-		appCache, _ = cache.NewCache(config.CacheConfig{Type: "memory"})
+		return nil
+	}); err != nil {
+		return err
 	}
+	cacheStartupFailed := cacheErr != nil
 	reloadableCache := cache.NewReloadable(appCache)
-	appCache = reloadableCache
+	appCache = servercache.NewMetricsCache(reloadableCache, "application")
 	// Cache operation logging per AI.md PART 6 debug.log_cache —
 	// gated by the debug flag, never by mode alone.
 	if appmode.IsDebugEnabled() && cfg.Server.Debug.LogCache {
@@ -2469,7 +2299,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.SetConfig(cfg)
 	srv.SetEmailManager(emailMgr)
 	srv.SetAbuseAlertHandler(func(string) {
-		currentCfg := config.Get()
+		currentCfg := config.GetCurrentServerConfig()
 		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil {
 			return
 		}
@@ -2478,13 +2308,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		})
 	})
 	srv.SetAPIAbuseAlertHandler(func() {
-		currentCfg := config.Get()
+		currentCfg := config.GetCurrentServerConfig()
 		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil {
 			return
 		}
 		sendOperatorEmail(currentCfg, emailMgr, "security_alert", map[string]string{
 			"app_name": projectName,
-			"app_url":  currentCfg.Server.BaseURL,
+			"app_url":  currentCfg.Server.BasePath,
 			"event":    "Abuse Detection",
 			"details":  "A valid API token exceeded the abuse threshold; normal token-scoped rate limiting remains active.",
 			"ip":       "",
@@ -2492,7 +2322,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		})
 	})
 	srv.SetIPBlockedAlertHandler(func(clientIP string) {
-		currentCfg := config.Get()
+		currentCfg := config.GetCurrentServerConfig()
 		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil {
 			return
 		}
@@ -2502,8 +2332,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	})
 	// Cache SHA-256 of operator token in memory per AI.md PART 11.
 	// Hash is never written to DB; raw token is stored only in secrets.yml.
-	if config.IsValidOperatorToken(cfg.Server.Token) {
-		srv.SetOperatorToken(cfg.Server.Token)
+	if config.IsValidOperatorToken(cfg.Server.OperatorToken) {
+		srv.SetOperatorToken(cfg.Server.OperatorToken)
 	}
 	srv.DataDir = *dataDir
 	srv.ConfigDir = configDir
@@ -2519,14 +2349,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// debug suffix required by AI.md PART 6.
 	srv.Mode = appmode.GetAppModeString()
 	srv.HealthHandler.Mode = srv.Mode
-	resolvedBaseURL := cfg.Server.BaseURL
+	resolvedBaseURL := cfg.Server.BasePath
 	if baseURLFlagExplicit {
 		resolvedBaseURL = *baseurlFlag
 	}
 	resolvedBaseURL, baseURLErr := config.NormalizeBaseURLPath(resolvedBaseURL)
 	if baseURLErr != nil {
-		log.Printf("Warning: invalid --baseurl; using configured server.baseurl")
-		resolvedBaseURL, _ = config.NormalizeBaseURLPath(cfg.Server.BaseURL)
+		log.Printf("Warning: invalid --baseurl; using configured server.base_path")
+		resolvedBaseURL, _ = config.NormalizeBaseURLPath(cfg.Server.BasePath)
 	}
 	srv.BaseURL = resolvedBaseURL
 	// Per AI.md PART 13: /healthz root alias is optional, gated by config.
@@ -2604,7 +2434,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					listener = httpsListener
 					tlsEnabled = true
 				}
-				return checkSchedulerSelfHealth(ctx, listener, tlsEnabled, cfg.Server.APIVersion)
+				return checkSchedulerSelfHealth(ctx, listener, tlsEnabled, cfg.Server.BasePath, cfg.Server.APIVersion)
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add healthcheck_self task: %v", err)
@@ -2675,11 +2505,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if dbConn == nil {
 					return nil
 				}
-				currentCfg := config.Get()
+				currentCfg := config.GetCurrentServerConfig()
 				if currentCfg == nil {
 					currentCfg = cfg
 				}
-				noticeConfig := currentCfg.Notify.DatabaseError
 				probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 				probeErr := dbConn.ProbeContext(probeCtx)
 				cancel()
@@ -2695,9 +2524,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					}
 				}
 				if dbConn.HasRemoteMirror() {
-					return nil
-				}
-				if !noticeConfig.Enabled {
 					return nil
 				}
 				err := probeErr
@@ -2717,11 +2543,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					databaseSince = now
 				}
 				databaseFailures++
-				repeat, parseErr := time.ParseDuration(noticeConfig.Repeat)
-				if parseErr != nil || repeat <= 0 {
-					repeat = 24 * time.Hour
-				}
-				if databaseFailures < noticeConfig.Failures || !databaseLastNotice.IsZero() && now.Sub(databaseLastNotice) < repeat {
+				if databaseFailures < 3 || !databaseLastNotice.IsZero() && now.Sub(databaseLastNotice) < 24*time.Hour {
 					return nil
 				}
 				message := err.Error()
@@ -2730,10 +2552,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 						message = strings.ReplaceAll(message, secret, "********")
 					}
 				}
-				log.Printf("WARN database connection failed since %s: %s", databaseSince.Format(time.RFC3339), message)
+				log.Printf("ERROR database connection failed since %s: %s", databaseSince.Format(time.RFC3339), message)
 				if emailMgr != nil && emailMgr.IsEnabled() {
 					sendOperatorEmail(currentCfg, emailMgr, "database_error", map[string]string{
-						"app_name": projectName, "app_url": currentCfg.Server.BaseURL,
+						"app_name": projectName, "app_url": currentCfg.Server.BasePath,
 						"since": databaseSince.Format(time.RFC3339), "error": message,
 					})
 				}
@@ -2750,7 +2572,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID: "disk_check", Name: "Disk Space Check", Schedule: scheduleFor("@every 5m", cfg.Scheduler.DiskCheck), Enabled: enabledFor(true, cfg.Scheduler.DiskCheck), Skippable: true, Timeout: taskTimeout("disk_check", cfg.Scheduler.DiskCheck), RetryOnFail: retryEnabled(false, cfg.Scheduler.DiskCheck), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.DiskCheck),
 			Fn: func(ctx context.Context) error {
-				currentCfg := config.Get()
+				currentCfg := config.GetCurrentServerConfig()
 				if currentCfg == nil {
 					currentCfg = cfg
 				}
@@ -2769,12 +2591,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					}
 				}
 				noticeConfig := currentCfg.Notify.DiskLow
-				if !noticeConfig.Enabled {
+				if noticeConfig.Threshold == 0 {
 					return nil
-				}
-				repeat, parseErr := time.ParseDuration(noticeConfig.Repeat)
-				if parseErr != nil || repeat <= 0 {
-					repeat = 24 * time.Hour
 				}
 				pathsToCheck := []string{*dataDir, dirs.Logs, resolvedBackupDir}
 				seenVolumes := make(map[string]bool, len(pathsToCheck))
@@ -2798,7 +2616,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					seenVolumes[volume] = true
 					diskNoticeMu.Lock()
 					now := time.Now()
-					if used <= noticeConfig.ThresholdPercent-5 {
+					if used <= noticeConfig.Threshold-5 {
 						if diskAboveThreshold[volume] {
 							log.Printf("INFO Disk space recovered: %s (%d%% used)", key, used)
 						}
@@ -2807,7 +2625,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 						diskNoticeMu.Unlock()
 						continue
 					}
-					if used < noticeConfig.ThresholdPercent || !diskLastNotice[volume].IsZero() && now.Sub(diskLastNotice[volume]) < repeat {
+					if used < noticeConfig.Threshold || !diskLastNotice[volume].IsZero() && now.Sub(diskLastNotice[volume]) < 24*time.Hour {
 						diskNoticeMu.Unlock()
 						continue
 					}
@@ -2817,9 +2635,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					diskNoticeMu.Unlock()
 					if emailMgr != nil && emailMgr.IsEnabled() {
 						sendOperatorEmail(currentCfg, emailMgr, "disk_low", map[string]string{
-							"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "path": key,
+							"app_name": projectName, "app_url": currentCfg.Server.BasePath, "path": key,
 							"time": now.Format(time.RFC3339), "used_percent": fmt.Sprintf("%d", used),
-							"free": formatHumanBytes(free), "threshold_percent": fmt.Sprintf("%d", noticeConfig.ThresholdPercent),
+							"free": formatHumanBytes(free), "threshold_percent": fmt.Sprintf("%d", noticeConfig.Threshold),
 						})
 					}
 				}
@@ -2903,11 +2721,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "public_ip_refresh",
 			Name:        "Public IP Refresh",
-			Schedule:    scheduleFor("@every 12h", cfg.Scheduler.PublicIPRefresh),
-			Enabled:     enabledFor(true, cfg.Scheduler.PublicIPRefresh),
-			Timeout:     taskTimeout("public_ip_refresh", cfg.Scheduler.PublicIPRefresh),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.PublicIPRefresh),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.PublicIPRefresh),
+			Schedule:    "@every 12h",
+			Enabled:     publicIPRefreshEnabled(cfg.Scheduler.PublicIPRefresh),
+			Skippable:   true,
+			Timeout:     taskTimeout("public_ip_refresh", config.TaskScheduleConfig{}),
+			RetryOnFail: false,
+			RetryDelay:  5 * time.Minute,
 			Fn: func(ctx context.Context) error {
 				var refreshHealth func()
 				if srv.HealthHandler != nil {
@@ -2923,37 +2742,42 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}); err != nil {
 			log.Printf("Warning: Failed to add public_ip_refresh task: %v", err)
 		}
-		// Run once immediately at startup so the cached IP is available on first request.
-		if err := srv.RefreshPublicIP(); err != nil {
-			log.Printf("Warning: public_ip_refresh at startup failed: %v", err)
+		// Run once immediately at startup unless the refresh task is disabled.
+		if publicIPRefreshEnabled(cfg.Scheduler.PublicIPRefresh) {
+			if err := srv.RefreshPublicIP(); err != nil {
+				log.Printf("Warning: public_ip_refresh at startup failed: %v", err)
+			}
 		}
 	}
 
 	// Build the trusted-proxy resolver per AI.md PART 12.
 	// Strip bracket notation from IPv6 wildcard — NewTrustResolver expects a bare IP or empty string.
-	bareListenIP := serverAddress
-	if bareListenIP == "[::]" {
-		bareListenIP = "::"
+	var trust *netutil.TrustResolver
+	var trustCancel context.CancelFunc
+	if err := runStartupOperation(ctx, startupStepTrust, observeStartupStep, func(context.Context) error {
+		bareListenIP := serverAddress
+		if bareListenIP == "[::]" {
+			bareListenIP = "::"
+		}
+		trust = netutil.NewTrustResolver(cfg.Proxy, bareListenIP)
+		// Wire overlay addresses into trusted-proxy request resolution.
+		if hostname := torMgr.GetHostname(); hostname != "" {
+			trust.SetOnionAddress(hostname)
+		}
+		if hostname := i2pMgr.GetHostname(); hostname != "" {
+			trust.SetI2PAddress(hostname)
+		}
+		torMgr.AddAddressHandler(trust.SetOnionAddress)
+		i2pMgr.AddAddressHandler(trust.SetI2PAddress)
+		trustCtx, cancel := context.WithCancel(context.Background())
+		trustCancel = cancel
+		go commonbanner.WatchTerminalSize(trustCtx)
+		srv.SetTrust(trust)
+		return nil
+	}); err != nil {
+		return err
 	}
-	trust := netutil.NewTrustResolver(cfg.Proxy, bareListenIP)
-	// Wire the generated onion address at startup; it is runtime Tor state, never
-	// an operator-supplied configuration value.
-	if hostname := torMgr.GetHostname(); hostname != "" {
-		trust.SetOnionAddress(hostname)
-	}
-	// Wire I2P eepsite address for priority-0 I2P request detection (AI.md
-	// PART 31.2). No static server.yml equivalent exists — the .b32.i2p
-	// address derives entirely from the persisted destination key.
-	if hostname := i2pMgr.GetHostname(); hostname != "" {
-		trust.SetI2PAddress(hostname)
-	}
-	torMgr.AddAddressHandler(trust.SetOnionAddress)
-	i2pMgr.AddAddressHandler(trust.SetI2PAddress)
-	// trustCtx governs terminal-size watching and is cancelled during graceful shutdown.
-	trustCtx, trustCancel := context.WithCancel(context.Background())
 	defer trustCancel()
-	go commonbanner.WatchTerminalSize(trustCtx)
-	srv.SetTrust(trust)
 
 	// Configure middleware chain components per AI.md spec PART 5 / PART 9.
 	// Rate limiter: per-class buckets from server.yml (AI.md PART 12 "Rate
@@ -3023,12 +2847,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}); err != nil {
 			log.Printf("Warning: Failed to add health_probe task: %v", err)
 		}
-		if err := sched.AddTask(&scheduler.Task{
-			ID: "health_dataset_refresh", Name: "Health Dataset Refresh", Schedule: scheduleFor("@every 1m", cfg.Scheduler.HealthDatasetRefresh), Enabled: true, Timeout: taskTimeout("health_dataset_refresh", cfg.Scheduler.HealthDatasetRefresh), RetryOnFail: retryEnabled(false, cfg.Scheduler.HealthDatasetRefresh), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.HealthDatasetRefresh),
-			Fn: func(ctx context.Context) error { srv.HealthHandler.RefreshHealthChecks(); return nil },
-		}); err != nil {
-			log.Printf("Warning: Failed to add health_dataset_refresh task: %v", err)
-		}
 	}
 	if serverDB != nil {
 		srv.SetDB(serverDB)
@@ -3041,7 +2859,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.SetCacheStartupUnavailable(cacheStartupFailed)
 	srv.SetDiskUsageFunc(diskFreeAndUsedPercent)
 	srv.SetMaintenanceCleanup(func() (uint64, error) {
-		currentCfg := config.Get()
+		currentCfg := config.GetCurrentServerConfig()
 		if currentCfg == nil {
 			currentCfg = cfg
 		}
@@ -3087,9 +2905,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				_ = recovered.Close()
 			}
 		}()
-		if err := security.MigrateSecurityThanks(recovered); err != nil {
-			return nil, fmt.Errorf("migrate security acknowledgments: %w", err)
-		}
 		for _, secretName := range []security.SecretName{security.SecretInstallationSecret, security.SecretCookieSigningKey, security.SecretCSRFTokenSecret} {
 			if _, err := security.GetOrCreateSecret(recovered, secretName); err != nil {
 				return nil, fmt.Errorf("initialize %s: %w", secretName, err)
@@ -3097,7 +2912,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		if firstStartToken != "" {
 			if _, err := security.RotateSecretIfDueContext(context.Background(), recovered, security.SecretCSRFTokenSecret, 0, time.Now()); err != nil {
-				return nil, fmt.Errorf("rotate CSRF secret after server.token generation: %w", err)
+				return nil, fmt.Errorf("rotate CSRF secret after server.operator_token generation: %w", err)
 			}
 		} else if _, err := security.RotateSecretIfDueContext(context.Background(), recovered, security.SecretCSRFTokenSecret, 180*24*time.Hour, time.Now()); err != nil {
 			return nil, fmt.Errorf("check automatic CSRF secret rotation: %w", err)
@@ -3137,11 +2952,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			"database initialization failed: "+startupDatabaseErr.Error(),
 			"Verify database availability and permissions; the server will retry the connection automatically.",
 		)
-	} else if db.SchemaMigrationDegraded() {
+	} else if db.SchemaUpdateDegraded() {
 		srv.EnterMaintenance(
 			"database_connection",
-			"database schema migration failed",
-			"Review the database migration error in the server logs and restart after resolving it.",
+			"database schema update failed",
+			"Review the database schema error in the server logs and restart after resolving it.",
 		)
 	}
 	if logMgr != nil {
@@ -3170,133 +2985,138 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Reverse hostname lookup and port reachability testing are always available —
 	// AI.md "No feature gating: ALL features available to ALL users, ALWAYS" (line
 	// 331) and the zero-config first-run rule both rule out an opt-in flag here.
-	srv.LookupAddr = iputil.LookupAddr
-	srv.LookupPort = iputil.LookupPort
-	// Set up Swagger/OpenAPI handler
-	srv.SwaggerHandler = swagger.Handler(swagger.SwaggerHandlerConfig{
-		Version:          Version,
-		CommitID:         CommitID,
-		Trust:            trust,
-		RegisteredRoutes: srv.RegisteredAPIRoutes,
-		RenderUI: func(w http.ResponseWriter, r *http.Request, page string) error {
-			if srv.PagesHandler == nil || srv.PagesHandler.Render == nil {
-				err := errors.New("server page renderer is unavailable")
-				log.Printf("Swagger page render failed: %v", err)
-				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
-				return nil
-			}
-			data := srv.PagesHandler.NewPageData(r)
-			data.AssetStamp = srv.AssetStamp()
-			baseURL := netutil.BuildURL(r, trust, "")
-			data.SwaggerSpecURL = baseURL + "/api/" + data.APIVersion + "/server/swagger"
-			spec, err := swagger.ServedSpec(swagger.SwaggerHandlerConfig{
-				Version: Version, CommitID: CommitID, Trust: trust, RegisteredRoutes: srv.RegisteredAPIRoutes,
-			}, baseURL, data.Lang)
-			if err != nil {
-				return err
-			}
-			for path, item := range spec.Paths {
-				for _, operation := range []struct {
-					method string
-					value  *swagger.Operation
-				}{{"DELETE", item.Delete}, {"GET", item.Get}, {"PATCH", item.Patch}, {"POST", item.Post}, {"PUT", item.Put}} {
-					if operation.value != nil {
-						data.SwaggerOperations = append(data.SwaggerOperations, serverhandler.DocumentedOperation{
-							Method: operation.method, Path: path, Summary: operation.value.Summary,
-						})
-					}
-				}
-			}
-			sort.Slice(data.SwaggerOperations, func(i, j int) bool {
-				if data.SwaggerOperations[i].Path != data.SwaggerOperations[j].Path {
-					return data.SwaggerOperations[i].Path < data.SwaggerOperations[j].Path
-				}
-				return data.SwaggerOperations[i].Method < data.SwaggerOperations[j].Method
-			})
-			if err := srv.PagesHandler.Render(w, r, page, data); err != nil {
-				log.Printf("Swagger page render failed: %v", err)
-				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
-			}
-			return nil
-		},
-	})
-	// /api/swagger and /api/{api_version}/server/swagger are dedicated JSON
-	// spec endpoints (AI.md PART 14/16) — always application/json, never the
-	// interactive UI that the content-negotiating SwaggerHandler falls back to.
-	srv.SwaggerJSONHandler = swagger.JSONHandler(swagger.SwaggerHandlerConfig{
-		Version:          Version,
-		CommitID:         CommitID,
-		Trust:            trust,
-		RegisteredRoutes: srv.RegisteredAPIRoutes,
-	})
-
-	// Set up GraphQL handler — shares IP/port lookup logic with the REST
-	// handlers by wiring the same Server methods used there.
-	srv.GraphQLHandler = gql.Handler(gql.GraphQLHandlerConfig{
-		Version:          Version,
-		CommitID:         CommitID,
-		APIVersion:       cfg.Server.APIVersion,
-		RegisteredRoutes: srv.RegisteredAPIRoutes,
-		RenderUI: func(w http.ResponseWriter, r *http.Request, page string) error {
-			if srv.PagesHandler == nil || srv.PagesHandler.Render == nil {
-				err := errors.New("server page renderer is unavailable")
-				log.Printf("GraphQL page render failed: %v", err)
-				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
-				return nil
-			}
-			data := srv.PagesHandler.NewPageData(r)
-			data.AssetStamp = srv.AssetStamp()
-			data.GraphQLEndpoint = netutil.BuildURL(r, trust, "") + "/api/" + data.APIVersion + "/server/graphql"
-			if err := srv.PagesHandler.Render(w, r, page, data); err != nil {
-				log.Printf("GraphQL page render failed: %v", err)
-				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
-			}
-			return nil
-		},
-		ClientIP:  srv.RequestIP,
-		LookupIP:  srv.LookupIP,
-		CheckPort: srv.CheckPort,
-		// Resolved lazily: HealthHandler is constructed during route setup, so a
-		// method value taken here would bind a nil receiver permanently.
-		Health: func() model.HealthResponse { return srv.HealthHandler.HealthSnapshot() },
-		HealthForRequest: func(r *http.Request) model.HealthResponse {
-			return srv.HealthHandler.HealthSnapshot(i18n.DetectLocale(r))
-		},
-		AuthCheck: func(r *http.Request) (string, error) {
-			auth := r.Header.Get("Authorization")
-			if !strings.HasPrefix(auth, "Bearer ") || !srv.ValidateOperatorToken(strings.TrimPrefix(auth, "Bearer ")) {
-				return "", errors.New("unauthorized")
-			}
-			return "operator", nil
-		},
-		ContactForm: func(r *http.Request) (map[string]interface{}, error) {
-			form := srv.PagesHandler.ContactFormDefinition(r)
-			fields := make([]map[string]interface{}, 0, len(form.Fields))
-			for _, field := range form.Fields {
-				fields = append(fields, map[string]interface{}{"name": field.Name, "type": field.Type, "required": field.Required, "maxLength": field.MaxLength})
-			}
-			return map[string]interface{}{
-				"fields":      fields,
-				"captcha":     map[string]interface{}{"provider": form.Captcha.Provider, "siteKey": form.Captcha.SiteKey, "captchaId": form.Captcha.CaptchaID, "question": form.Captcha.Question, "fallback": form.Captcha.Fallback},
-				"securityUrl": form.SecurityURL,
-				"abuseEmail":  form.AbuseEmail,
-			}, nil
-		},
-	})
-
-	// Parse configurable HTTP timeouts from server.yml; fall back to spec defaults.
-	readTimeout := parseDurationOrDefault(cfg.Limit.ReadTimeout, 30*time.Second)
-	writeTimeout := parseDurationOrDefault(cfg.Limit.WriteTimeout, 30*time.Second)
-	idleTimeout := parseDurationOrDefault(cfg.Limit.IdleTimeout, 120*time.Second)
+	var activeRequestLimiter *server.ActiveRequestLimiter
+	var appHandler http.Handler
+	activeAllowlistForAudit := append([]config.AllowlistEntry(nil), cfg.Security.Allowlist...)
+	readTimeout := parseDurationOrDefault(cfg.Limit.Timeout.Read, 30*time.Second)
+	writeTimeout := parseDurationOrDefault(cfg.Limit.Timeout.Write, 30*time.Second)
+	idleTimeout := 120 * time.Second
 	errChan := make(chan error, 4)
 	var newHTTPServer func(time.Duration, time.Duration, time.Duration) *http.Server
 	var newHTTPSServer func(time.Duration, time.Duration, time.Duration) *http.Server
+	if err := runStartupOperation(ctx, startupStepRoutes, observeStartupStep, func(context.Context) error {
+		srv.LookupAddr = iputil.LookupAddr
+		srv.LookupPort = iputil.LookupPort
+		// Set up Swagger/OpenAPI handler
+		srv.SwaggerHandler = swagger.Handler(swagger.SwaggerHandlerConfig{
+			Version:          Version,
+			CommitID:         CommitID,
+			Trust:            trust,
+			RegisteredRoutes: srv.RegisteredAPIRoutes,
+			RenderUI: func(w http.ResponseWriter, r *http.Request, page string) error {
+				if srv.PagesHandler == nil || srv.PagesHandler.Render == nil {
+					err := errors.New("server page renderer is unavailable")
+					log.Printf("Swagger page render failed: %v", err)
+					serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
+					return nil
+				}
+				data := srv.PagesHandler.NewPageData(r)
+				data.AssetStamp = srv.AssetStamp()
+				baseURL := netutil.BuildURL(r, trust, "")
+				data.SwaggerSpecURL = baseURL + "/api/" + data.APIVersion + "/server/swagger"
+				spec, err := swagger.ServedSpec(swagger.SwaggerHandlerConfig{
+					Version: Version, CommitID: CommitID, Trust: trust, RegisteredRoutes: srv.RegisteredAPIRoutes,
+				}, baseURL, data.Lang)
+				if err != nil {
+					return err
+				}
+				for path, item := range spec.Paths {
+					for _, operation := range []struct {
+						method string
+						value  *swagger.Operation
+					}{{"DELETE", item.Delete}, {"GET", item.Get}, {"PATCH", item.Patch}, {"POST", item.Post}, {"PUT", item.Put}} {
+						if operation.value != nil {
+							data.SwaggerOperations = append(data.SwaggerOperations, serverhandler.DocumentedOperation{
+								Method: operation.method, Path: path, Summary: operation.value.Summary,
+							})
+						}
+					}
+				}
+				sort.Slice(data.SwaggerOperations, func(i, j int) bool {
+					if data.SwaggerOperations[i].Path != data.SwaggerOperations[j].Path {
+						return data.SwaggerOperations[i].Path < data.SwaggerOperations[j].Path
+					}
+					return data.SwaggerOperations[i].Method < data.SwaggerOperations[j].Method
+				})
+				if err := srv.PagesHandler.Render(w, r, page, data); err != nil {
+					log.Printf("Swagger page render failed: %v", err)
+					serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
+				}
+				return nil
+			},
+		})
+		// /api/swagger and /api/{api_version}/server/swagger are dedicated JSON
+		// spec endpoints (AI.md PART 14/16) — always application/json, never the
+		// interactive UI that the content-negotiating SwaggerHandler falls back to.
+		srv.SwaggerJSONHandler = swagger.JSONHandler(swagger.SwaggerHandlerConfig{
+			Version:          Version,
+			CommitID:         CommitID,
+			Trust:            trust,
+			RegisteredRoutes: srv.RegisteredAPIRoutes,
+		})
 
-	// Build one stable handler dispatcher. Config reloads atomically replace its
-	// active router after in-flight requests complete.
-	activeRequestLimiter := server.NewActiveRequestLimiter(srv.Handler(), cfg.Limit.MaxActiveRequests.Value)
-	appHandler := srv.StatsMiddleware(activeRequestLimiter)
-	activeAllowlistForAudit := append([]config.AllowlistEntry(nil), cfg.Security.Allowlist...)
+		// Set up GraphQL handler — shares IP/port lookup logic with the REST
+		// handlers by wiring the same Server methods used there.
+		srv.GraphQLHandler = gql.Handler(gql.GraphQLHandlerConfig{
+			Version:          Version,
+			CommitID:         CommitID,
+			APIVersion:       cfg.Server.APIVersion,
+			RegisteredRoutes: srv.RegisteredAPIRoutes,
+			RenderUI: func(w http.ResponseWriter, r *http.Request, page string) error {
+				if srv.PagesHandler == nil || srv.PagesHandler.Render == nil {
+					err := errors.New("server page renderer is unavailable")
+					log.Printf("GraphQL page render failed: %v", err)
+					serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
+					return nil
+				}
+				data := srv.PagesHandler.NewPageData(r)
+				data.AssetStamp = srv.AssetStamp()
+				data.GraphQLEndpoint = netutil.BuildURL(r, trust, "") + "/api/" + data.APIVersion + "/server/graphql"
+				if err := srv.PagesHandler.Render(w, r, page, data); err != nil {
+					log.Printf("GraphQL page render failed: %v", err)
+					serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
+				}
+				return nil
+			},
+			ClientIP:  srv.RequestIP,
+			LookupIP:  srv.LookupIP,
+			CheckPort: srv.CheckPort,
+			// Resolved lazily: HealthHandler is constructed during route setup, so a
+			// method value taken here would bind a nil receiver permanently.
+			Health: func() model.HealthResponse { return srv.HealthHandler.HealthSnapshot() },
+			HealthForRequest: func(r *http.Request) model.HealthResponse {
+				return srv.HealthHandler.HealthSnapshot(i18n.DetectLocale(r))
+			},
+			AuthCheck: func(r *http.Request) (string, error) {
+				auth := r.Header.Get("Authorization")
+				if !strings.HasPrefix(auth, "Bearer ") || !srv.ValidateOperatorToken(strings.TrimPrefix(auth, "Bearer ")) {
+					return "", errors.New("unauthorized")
+				}
+				return "operator", nil
+			},
+			ContactForm: func(r *http.Request) (map[string]interface{}, error) {
+				form := srv.PagesHandler.ContactFormDefinition(r)
+				fields := make([]map[string]interface{}, 0, len(form.Fields))
+				for _, field := range form.Fields {
+					fields = append(fields, map[string]interface{}{"name": field.Name, "type": field.Type, "required": field.Required, "maxLength": field.MaxLength})
+				}
+				return map[string]interface{}{
+					"fields":      fields,
+					"captcha":     map[string]interface{}{"provider": form.Captcha.Provider, "siteKey": form.Captcha.SiteKey, "captchaId": form.Captcha.CaptchaID, "question": form.Captcha.Question, "fallback": form.Captcha.Fallback},
+					"securityUrl": form.SecurityURL,
+					"abuseEmail":  form.AbuseEmail,
+				}, nil
+			},
+		})
+
+		// Build one stable handler dispatcher. Config reloads atomically replace its
+		// active router after in-flight requests complete.
+		activeRequestLimiter = server.NewActiveRequestLimiter(srv.Handler(), cfg.Limit.MaxActiveRequests.Value)
+		appHandler = srv.StatsMiddleware(activeRequestLimiter)
+		return nil
+	}); err != nil {
+		return err
+	}
 	configMgr.SetReloadHandler(func(newCfg *config.AppConfig, changed []string) error {
 		setRuntimeLogLevel(newCfg)
 		if sched != nil && slicesContainPrefix(changed, "scheduler.") {
@@ -3305,7 +3125,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 		}
 		for _, path := range changed {
-			if path == "scheduler.timezone" || path == "scheduler.catch_up_window" {
+			if path == "scheduler.timezone" {
 				if sched != nil {
 					if err := sched.UpdateRunConfig(schedulerConfigFromConfig(newCfg.Scheduler)); err != nil {
 						return fmt.Errorf("reload scheduler settings: %w", err)
@@ -3319,7 +3139,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			cacheUnavailable := err != nil
 			if err != nil {
 				if newCfg.Cache.URL != "" {
-					log.Printf("warn: cache.url: cache backend initialization failed during reload; using memory fallback")
+					log.Printf("warn: db.cache.url: cache backend initialization failed during reload; using memory fallback")
 				} else {
 					log.Printf("warn: cache: cache backend initialization failed during reload; using memory fallback")
 				}
@@ -3393,16 +3213,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				previousDomains := getSSLDomains()
 				newDomains := resolveCertificateDomains(newCfg)
 				sslMgr.UpdateLetsEncryptConfig(ssl.LetsEncryptConfig{
-					Enabled:        newCfg.Server.SSL.Enabled && newCfg.Server.SSL.LetsEncrypt.Enabled,
+					Enabled:        newCfg.Server.SSL.Enabled != config.SSLModeFalse && newCfg.Server.SSL.LetsEncrypt.Enabled,
 					Email:          newCfg.Server.SSL.LetsEncrypt.Email,
 					Staging:        newCfg.Server.SSL.LetsEncrypt.Staging,
 					Challenge:      newCfg.Server.SSL.LetsEncrypt.Challenge,
-					DNSProvider:    newCfg.Server.SSL.LetsEncrypt.DNSProvider,
-					DNSCredentials: newCfg.Server.SSL.LetsEncrypt.DNSCredentials.Values,
+					DNSProvider:    newCfg.Server.SSL.LetsEncrypt.DNS.Provider,
+					DNSCredentials: newCfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values,
 				}, newCfg.Security.EncryptionKey)
 				sslMgr.UpdateDomains(newDomains)
 				setSSLDomains(newDomains)
-				if newCfg.Server.SSL.Enabled && newCfg.Server.SSL.LetsEncrypt.Enabled && newCfg.Server.SSL.Cert == "" {
+				if newCfg.Server.SSL.Enabled != config.SSLModeFalse && newCfg.Server.SSL.LetsEncrypt.Enabled && newCfg.Server.SSL.Cert == "" {
 					for _, changedPath := range changed {
 						if changedPath == "server.ssl.letsencrypt.domains" {
 							queueSSLDomainReissue(previousDomains)
@@ -3414,7 +3234,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 		}
 		for _, path := range changed {
-			if strings.HasPrefix(path, "server.logs.") && path != "server.logs.level" && logMgr != nil {
+			if strings.HasPrefix(path, "logging.") && path != "logging.level" && logMgr != nil {
 				if err := logMgr.Reconfigure(buildLogConfig(newCfg)); err != nil {
 					return err
 				}
@@ -3512,14 +3332,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				return fmt.Errorf("reload I2P configuration: %w", err)
 			}
 		}
-		baseURL := newCfg.Server.BaseURL
+		baseURL := newCfg.Server.BasePath
 		if baseURLFlagExplicit {
 			baseURL = *baseurlFlag
 		}
 		baseURL, baseURLErr := config.NormalizeBaseURLPath(baseURL)
 		if baseURLErr != nil {
-			log.Printf("Warning: invalid --baseurl; using configured server.baseurl")
-			baseURL, _ = config.NormalizeBaseURLPath(newCfg.Server.BaseURL)
+			log.Printf("Warning: invalid --baseurl; using configured server.base_path")
+			baseURL, _ = config.NormalizeBaseURLPath(newCfg.Server.BasePath)
 		}
 		srv.ReloadRuntimeConfig(newCfg, baseURL)
 		if slicesContainPrefix(changed, "security.allowlist") {
@@ -3562,11 +3382,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 		newHTTPSServer = func(read, write, idle time.Duration) *http.Server {
 			return &http.Server{
-				Handler:      appHandler,
-				TLSConfig:    tlsCfg,
-				ReadTimeout:  read,
-				WriteTimeout: write,
-				IdleTimeout:  idle,
+				Handler:           appHandler,
+				TLSConfig:         tlsCfg,
+				ReadHeaderTimeout: 10 * time.Second,
+				IdleTimeout:       idle,
 			}
 		}
 		httpsServer = newHTTPSServer(readTimeout, writeTimeout, idleTimeout)
@@ -3576,10 +3395,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			httpHandler := sslMgr.GetHTTPHandler(appHandler, redirectHTTPToHTTPS(trust, httpsPort, getSSLDomains))
 			newHTTPServer = func(read, write, idle time.Duration) *http.Server {
 				return &http.Server{
-					Handler:      httpHandler,
-					ReadTimeout:  read,
-					WriteTimeout: write,
-					IdleTimeout:  idle,
+					Handler:           httpHandler,
+					ReadHeaderTimeout: 10 * time.Second,
+					IdleTimeout:       idle,
 				}
 			}
 			httpServer = newHTTPServer(readTimeout, writeTimeout, idleTimeout)
@@ -3598,10 +3416,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if httpListener != nil {
 			newHTTPServer = func(read, write, idle time.Duration) *http.Server {
 				return &http.Server{
-					Handler:      appHandler,
-					ReadTimeout:  read,
-					WriteTimeout: write,
-					IdleTimeout:  idle,
+					Handler:           appHandler,
+					ReadHeaderTimeout: 10 * time.Second,
+					IdleTimeout:       idle,
 				}
 			}
 			httpServer = newHTTPServer(readTimeout, writeTimeout, idleTimeout)
@@ -3613,9 +3430,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	reloadHTTPTimeouts = func(newCfg *config.AppConfig) error {
 		challengeListenerMu.Lock()
 		defer challengeListenerMu.Unlock()
-		read := parseDurationOrDefault(newCfg.Limit.ReadTimeout, 30*time.Second)
-		write := parseDurationOrDefault(newCfg.Limit.WriteTimeout, 30*time.Second)
-		idle := parseDurationOrDefault(newCfg.Limit.IdleTimeout, 120*time.Second)
+		read := parseDurationOrDefault(newCfg.Limit.Timeout.Read, 30*time.Second)
+		write := parseDurationOrDefault(newCfg.Limit.Timeout.Write, 30*time.Second)
+		idle := 120 * time.Second
 		type retiringServer struct {
 			name   string
 			server *http.Server
@@ -3683,17 +3500,22 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			runInitialSecurityDataUpdate(sched, cveMgr.HealthStatus(), trivyStatus, cfg.Data.Trivy.Enabled)
 		}
 	}
-	if torAvailable && !schedulerServerAlreadyRunning {
-		torMgr.StartAsync()
-		log.Println("Tor hidden service starting (bootstrap runs in the background)")
-	} else if !cfg.Server.Tor.Enabled {
-		log.Println("Tor hidden service disabled by configuration")
-	} else if !torAvailable {
-		log.Println("Tor binary not found, hidden service disabled")
-	}
-	if cfg.Server.I2P.Enabled && !schedulerServerAlreadyRunning {
-		i2pMgr.StartAsync()
-		log.Println("I2P eepsite starting (provider detection and tunnels run in the background)")
+	if err := runStartupOperation(ctx, startupStepOverlays, observeStartupStep, func(context.Context) error {
+		if torAvailable && !schedulerServerAlreadyRunning {
+			torMgr.StartAsync()
+			log.Println("Tor hidden service starting (bootstrap runs in the background)")
+		} else if !cfg.Server.Tor.Enabled {
+			log.Println("Tor hidden service disabled by configuration")
+		} else if !torAvailable {
+			log.Println("Tor binary not found, hidden service disabled")
+		}
+		if cfg.Server.I2P.Enabled && !schedulerServerAlreadyRunning {
+			i2pMgr.StartAsync()
+			log.Println("I2P eepsite starting (provider detection and tunnels run in the background)")
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	stopConfigWatch = configMgr.Start()
 	runtimeCfg.runtime = &serverRuntime{
@@ -3742,7 +3564,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			fqdn := applicationFQDN(cfg)
 			startupEvent := fmt.Sprintf("INFO: startup event version=%s mode=%s", Version, cfg.Server.Mode)
 			log.Print(startupEvent)
-			if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Startup {
+			if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Has("startup") {
 				sendOperatorEmail(cfg, emailMgr, "startup", map[string]string{
 					"app_name": projectName, "app_url": applicationURL(cfg), "fqdn": fqdn,
 					"hostname": hostname, "version": Version, "mode": cfg.Server.Mode,
@@ -3827,8 +3649,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				log.Print(line)
 				startupLines = append(startupLines, line)
 			}
-			if outputErr := serverbanner.PrintServerStartupConsole(startupBanner, []string{startupEvent}, startupLines); outputErr != nil {
-				errChan <- &ExitCodeError{Code: exIoErr, Err: fmt.Errorf("write startup output: %w", outputErr)}
+			if startupErr := runStartupOperation(ctx, startupStepBanner, observeStartupStep, func(context.Context) error {
+				if outputErr := serverbanner.PrintServerStartupConsole(startupBanner, []string{startupEvent}, startupLines); outputErr != nil {
+					errChan <- &ExitCodeError{Code: exIoErr, Err: fmt.Errorf("write startup output: %w", outputErr)}
+				}
+				return nil
+			}); startupErr != nil {
+				errChan <- startupErr
 			}
 			_ = svc.CloseDaemonStartupOutput()
 		},
@@ -3877,7 +3704,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			if gracefulShutdownRequested.Load() {
 				log.Printf("INFO: shutdown event reason=%s version=%s", reason, Version)
 			}
-			if gracefulShutdownRequested.Load() && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Shutdown {
+			if gracefulShutdownRequested.Load() && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Has("shutdown") {
 				sendOperatorEmailWithTimeout(cfg, emailMgr, "shutdown", map[string]string{
 					"app_name": projectName, "app_url": applicationURL(cfg), "fqdn": fqdn,
 					"hostname": hostname, "version": Version, "mode": cfg.Server.Mode,
@@ -3920,6 +3747,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 			return cleanupErr
 		},
+		startupObserver: observeStartupStep,
 	}
 	if stagedStartup != nil {
 		stagedStartup.listenersTransferred = true
@@ -4017,8 +3845,8 @@ func contactWebhookSecrets(cfg *config.AppConfig) []contactWebhookSecret {
 }
 
 func syncDNSCredentialState(conn *db.Store, cfg *config.AppConfig) error {
-	provider := cfg.Server.SSL.LetsEncrypt.DNSProvider
-	values := cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values
+	provider := cfg.Server.SSL.LetsEncrypt.DNS.Provider
+	values := cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values
 	fingerprint := ""
 	if len(values) > 0 || provider != "" {
 		var err error
@@ -4057,8 +3885,8 @@ func validateStartupDNSCredentials(cfg *config.AppConfig) error {
 	manager := ssl.NewSSLManager(ssl.SSLManagerConfig{
 		EncryptionKey: cfg.Security.EncryptionKey,
 		LetsEncrypt: ssl.LetsEncryptConfig{
-			DNSProvider:    cfg.Server.SSL.LetsEncrypt.DNSProvider,
-			DNSCredentials: cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values,
+			DNSProvider:    cfg.Server.SSL.LetsEncrypt.DNS.Provider,
+			DNSCredentials: cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values,
 		},
 	})
 	return manager.ValidateDNSCredentials()
@@ -4132,7 +3960,7 @@ func applyModeString(cfg *config.AppConfig, modeStr string) error {
 	return nil
 }
 
-func applyResolvedDebugMode(mode string, debugFlagSet, debugFlag bool, debugEnvValue string, debugEnvSet bool) error {
+func applyResolvedDebugMode(mode string, debugFlagSet, debugFlag bool, debugEnvValue string, debugEnvSet, impliedDebugByModeSource bool) error {
 	switch {
 	case debugFlagSet:
 		appmode.SetAppMode(mode)
@@ -4140,9 +3968,9 @@ func applyResolvedDebugMode(mode string, debugFlagSet, debugFlag bool, debugEnvV
 		return os.Setenv("DEBUG", strconv.FormatBool(debugFlag))
 	case debugEnvSet && debugEnvValue != "":
 		appmode.SetAppMode(mode)
-		appmode.SetDebugEnabled(config.ParseBoolOrDefault("DEBUG", debugEnvValue, strings.EqualFold(strings.TrimSpace(mode), "debug")))
+		appmode.SetDebugEnabled(config.ParseBoolOrDefault("DEBUG", debugEnvValue, impliedDebugByModeSource))
 		return os.Setenv("DEBUG", debugEnvValue)
-	case strings.EqualFold(strings.TrimSpace(mode), "debug"):
+	case impliedDebugByModeSource:
 		appmode.SetAppMode(mode)
 		appmode.SetDebugEnabled(true)
 		return os.Setenv("DEBUG", "true")
@@ -4194,7 +4022,7 @@ func handleShellCommand(cmd, binaryName, lang string) error {
 	switch cmd {
 	case "completions":
 		if err := printShellCompletions(binaryName, shell, lang); err != nil {
-			if ExitCode(err, 0) == exUsage {
+			if ResolveExitCode(err, 0) == exUsage {
 				return err
 			}
 			return &ExitCodeError{Code: exIoErr, Err: err}
@@ -4202,7 +4030,7 @@ func handleShellCommand(cmd, binaryName, lang string) error {
 		return nil
 	case "init":
 		if err := printShellInit(binaryName, shell, lang); err != nil {
-			if ExitCode(err, 0) == exUsage {
+			if ResolveExitCode(err, 0) == exUsage {
 				return err
 			}
 			return &ExitCodeError{Code: exIoErr, Err: err}
@@ -4494,7 +4322,7 @@ func checkHealth(port string) error {
 	return nil
 }
 
-func checkSchedulerSelfHealth(parent context.Context, listener net.Listener, tlsEnabled bool, apiVersion string) error {
+func checkSchedulerSelfHealth(parent context.Context, listener net.Listener, tlsEnabled bool, basePath, apiVersion string) error {
 	if listener == nil {
 		return errors.New("healthcheck_self: server listener is unavailable")
 	}
@@ -4510,6 +4338,10 @@ func checkSchedulerSelfHealth(parent context.Context, listener net.Listener, tls
 	if apiVersion == "" {
 		apiVersion = "v1"
 	}
+	basePath = strings.Trim(basePath, "/")
+	if basePath != "" {
+		basePath = "/" + basePath
+	}
 	scheme := "http"
 	transport := &http.Transport{Proxy: nil}
 	if tlsEnabled {
@@ -4518,13 +4350,13 @@ func checkSchedulerSelfHealth(parent context.Context, listener net.Listener, tls
 	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	endpoint := fmt.Sprintf("%s://%s/api/%s/server/healthz", scheme, net.JoinHostPort(host, port), apiVersion)
+	endpoint := fmt.Sprintf("%s://%s%s/api/%s/server/healthz", scheme, net.JoinHostPort(host, port), basePath, apiVersion)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
 	}
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
-	response, err := httpretry.Do(ctx, &http.Client{Transport: transport}, request, 3, time.Second, true)
+	response, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil {
 		return fmt.Errorf("healthcheck_self: %w", err)
 	}
@@ -4585,9 +4417,10 @@ func waitForUpdateReadiness(listener net.Listener, tlsEnabled bool) error {
 }
 
 func handleServiceCommand(cmd string, dirs paths.Directories) {
-	// Service install/uninstall require elevated privileges per AI.md PART 23.
-	// Attempt escalation if needed and the user can escalate.
-	if (cmd == "--install" || cmd == "--uninstall") && !isElevated() {
+	// Service installation and system-service removal may need escalation;
+	// an installed per-user service can be uninstalled by its owning user.
+	currentUserServiceInstalled := cmd == "--uninstall" && svc.IsCurrentUserServiceInstalled()
+	if requiresServiceElevation(cmd, isElevated(), currentUserServiceInstalled) {
 		if canEscalate() {
 			if err := execElevated(os.Args); err != nil {
 				fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.escalation_failed", "error", err.Error()))
@@ -4597,36 +4430,42 @@ func handleServiceCommand(cmd string, dirs paths.Directories) {
 		}
 		// The service manager selects a per-user unit or agent when the current
 		// account cannot install a system service.
-		if cmd == "--install" && !hasUserServiceInstallPath(runtime.GOOS, svc.DetectServiceManager()) {
-			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.requires_privileges", "action", "install a service; no user-service manager is available on this platform"))
-			os.Exit(exNoPerm)
+		if cmd == "--install" {
+			handled, writeErr := writeUnavailableUserServiceNotice(os.Stdout, activeOutputLanguage, runtime.GOOS, svc.DetectServiceManager())
+			if handled {
+				if writeErr != nil {
+					log.Printf("service: write unavailable user service notice: %v", writeErr)
+					os.Exit(exIoErr)
+				}
+				return
+			}
 		}
 	}
 
 	s := svc.NewSystemServiceManager()
-	s.SetLanguage(activeOutputLanguage)
+	s.SetOutputLanguage(activeOutputLanguage)
 	var err error
 	switch cmd {
 	case "start":
-		err = s.Start()
+		err = s.StartSystemService()
 	case "stop":
-		err = s.Stop()
+		err = s.StopSystemService()
 	case "restart":
-		err = s.Restart()
+		err = s.RestartSystemService()
 	case "reload":
-		err = s.Reload()
+		err = s.ReloadSystemService()
 	case "--install":
 		if err = prepareSystemServiceInstall(dirs); err == nil {
-			err = s.InstallWithDirectories(dirs)
+			err = s.InstallSystemServiceWithDirectories(dirs)
 		}
 	case "--uninstall":
-		// Confirmation prompt is handled inside Uninstall().
-		err = s.UninstallWithDirectories(dirs)
+		// Confirmation prompt is handled inside UninstallSystemServiceWithDirectories().
+		err = s.UninstallSystemServiceWithDirectories(dirs)
 	case "--disable":
-		err = s.Disable()
+		err = s.DisableSystemService()
 	case "--help", "-h", "help":
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.service_help"))
-		if statusErr := s.Status(); statusErr != nil {
+		if statusErr := s.PrintSystemServiceStatus(); statusErr != nil {
 			log.Printf("service status failed: %v", statusErr)
 			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.service_status_error", "error", i18n.Translate(activeOutputLanguage, "cli.service_error_detail")))
 		}
@@ -4647,6 +4486,16 @@ func handleServiceCommand(cmd string, dirs paths.Directories) {
 		fmt.Fprintln(os.Stderr, serviceCommandErrorOutput(activeOutputLanguage, cmd))
 		os.Exit(exOsErr)
 	}
+}
+
+// writeUnavailableUserServiceNotice handles a non-elevated install when the
+// platform has no user service manager; handled installs return normally.
+func writeUnavailableUserServiceNotice(w io.Writer, language, goos string, serviceType svc.ServiceType) (bool, error) {
+	if hasUserServiceInstallPath(goos, serviceType) {
+		return false, nil
+	}
+	_, err := fmt.Fprintln(w, i18n.TranslateFormat(language, "cli.service_user_unavailable", "command", projectName+" --daemon"))
+	return true, err
 }
 
 func serviceCommandErrorOutput(language, command string) string {
@@ -4724,10 +4573,12 @@ func buildLogConfig(cfg *config.AppConfig) applog.LoggerConfig {
 		}
 	}
 	return applog.LoggerConfig{
-		Level: effectiveLogLevel(cfg),
+		Level:    effectiveLogLevel(cfg),
+		Compress: cfg.Logging.Compress,
 		// Syslog and CEF lines carry the process identity (AI.md PART 11).
-		Program: projectName,
-		Version: Version,
+		Program:    projectName,
+		VendorName: "apimgr",
+		Version:    Version,
 		Access: applog.LogFileConfig{
 			Enabled:  logging.Access.Enabled,
 			Filename: logging.Access.Filename,
@@ -4778,14 +4629,8 @@ func buildLogConfig(cfg *config.AppConfig) applog.LoggerConfig {
 				Keep:     logging.Audit.Keep,
 				FileMode: auditMode,
 			},
-			Compress:         logging.Audit.Compress,
 			IncludeUserAgent: logging.Audit.IncludeUserAgent,
-			Events: applog.AuditEventFilter{
-				Configuration: logging.Audit.Events.Configuration,
-				Security:      logging.Audit.Events.Security,
-				Backup:        logging.Audit.Events.Backup,
-				Server:        logging.Audit.Events.Server,
-			},
+			IncludeClientIP:  cfg.Compliance.PCIDSS,
 		},
 		Security: applog.LogFileConfig{
 			Enabled:  logging.Security.Enabled,
@@ -4866,7 +4711,7 @@ func configureAuditLogPermissions(configPath, logDir string, systemMode bool, se
 			filename = configuredFilename
 		}
 	} else if strings.TrimSpace(groupName) != "" {
-		log.Printf("Warning: server.logs.audit.group is ignored in user mode")
+		log.Printf("Warning: logging.audit_log.group is ignored in user mode")
 		groupName = ""
 	}
 	mode := os.FileMode(0o700)
@@ -4893,6 +4738,32 @@ func configureAuditLogPermissions(configPath, logDir string, systemMode bool, se
 	}
 	if err := os.Chmod(logDir, mode); err != nil {
 		return fmt.Errorf("set log directory mode: %w", err)
+	}
+	auditArchiveDir := filepath.Join(logDir, "audit")
+	if info, err := os.Lstat(auditArchiveDir); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("audit archive directory %s is a symlink", auditArchiveDir)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("audit archive path %s is not a directory", auditArchiveDir)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect audit archive directory: %w", err)
+	}
+	auditArchiveMode := os.FileMode(0o700)
+	if fileMode&0o040 != 0 {
+		auditArchiveMode = 0o2750
+	}
+	if err := os.MkdirAll(auditArchiveDir, auditArchiveMode); err != nil {
+		return fmt.Errorf("create audit archive directory: %w", err)
+	}
+	if systemMode && serviceUID >= 0 {
+		if err := os.Chown(auditArchiveDir, serviceUID, groupIDOr(groupID, -1)); err != nil {
+			return fmt.Errorf("set audit archive directory owner/group: %w", err)
+		}
+	}
+	if err := os.Chmod(auditArchiveDir, auditArchiveMode); err != nil {
+		return fmt.Errorf("set audit archive directory mode: %w", err)
 	}
 	path := filepath.Join(logDir, filename)
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -4932,7 +4803,7 @@ func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
 		return nil
 	}
 	values := []string{
-		cfg.Server.Token,
+		cfg.Server.OperatorToken,
 		cfg.Security.EncryptionKey,
 		cfg.Security.PreviousEncryptionKey,
 		cfg.Notify.Email.SMTP.Username,
@@ -4944,7 +4815,6 @@ func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
 		cfg.Database.Password,
 		cfg.Database.Token,
 		cfg.Server.Pages.Contact.CaptchaSecretKey,
-		cfg.Data.CVE.APIKey,
 		cfg.Backup.Encryption.Password,
 		cfg.Server.Metrics.Auth.Tokens.Prometheus,
 		cfg.Server.Metrics.Auth.Tokens.Grafana,
@@ -4953,7 +4823,7 @@ func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
 		cfg.Server.Logging.Remote.Loki.Auth.Username,
 		cfg.Server.Logging.Remote.Loki.Auth.Password,
 	}
-	for _, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values {
+	for _, value := range cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values {
 		values = append(values, value)
 	}
 	for _, contact := range []config.ContactEntry{
@@ -5081,19 +4951,19 @@ func runtimeLogIsSchedulerActivity(message string) bool {
 
 // requireOperatorAuth implements the AI.md PART 5 "Sensitive Operations"
 // authorization gate: root/elevated processes pass automatically; anyone
-// else must supply the current server.token (constant-time compared).
+// else must supply the current server.operator_token (constant-time compared).
 func requireOperatorAuth(cfg *config.AppConfig, _ string) bool {
 	if isElevated() {
 		return true
 	}
-	if cfg.Server.Token == "" {
+	if cfg.Server.OperatorToken == "" {
 		return false
 	}
 	fmt.Print(i18n.Translate(activeOutputLanguage, "cli.operator_auth_prompt"))
 	reader := bufio.NewReader(os.Stdin)
 	entered, _ := reader.ReadString('\n')
 	entered = strings.TrimSpace(entered)
-	return subtle.ConstantTimeCompare([]byte(entered), []byte(cfg.Server.Token)) == 1
+	return subtle.ConstantTimeCompare([]byte(entered), []byte(cfg.Server.OperatorToken)) == 1
 }
 
 // requireTypedConfirmation prompts the operator to type an exact phrase
@@ -5181,7 +5051,7 @@ func pgpMarkExportTimestamp(configDir string) {
 
 // handlePGPMaintenance dispatches `--maintenance pgp <action>` subcommands
 // per AI.md PART 11 "GPG Keypair Management". Every action requires operator
-// authorization (server.token OR root/elevated); export private, import, and
+// authorization (server.operator_token OR root/elevated); export private, import, and
 // delete additionally require typed confirmation and are audit-logged.
 func maintenanceUsageErrorOutput(language, binary, message string, details ...string) string {
 	lines := []string{strings.Split(strings.TrimSpace(message), "\n")[0]}
@@ -5219,10 +5089,6 @@ func handlePGPMaintenance(args []string, configDir, logsDir string, cfg *config.
 		logMgr = nil
 	} else {
 		defer logMgr.Close()
-	}
-	if err := pgp.AdoptPublicKeyMetadata(conn, configDir); err != nil {
-		log.Printf("pgp: adopt active key metadata: %v", err)
-		os.Exit(exSoftware)
 	}
 
 	appName := projectName
@@ -5325,10 +5191,6 @@ func pgpRotate(conn *db.Store, configDir, appName, securityContact string, cfg *
 		log.Printf("pgp rotate: load installation secret: %v", err)
 		os.Exit(exSoftware)
 	}
-	if err := pgp.AdoptPublicKeyMetadata(conn, configDir); err != nil {
-		log.Printf("pgp rotate: adopt active metadata: %v", err)
-		os.Exit(exSoftware)
-	}
 	if _, err := pgp.RecoverRotation(conn, configDir, secret); err != nil {
 		log.Printf("pgp rotate: recover previous rotation: %v", err)
 		os.Exit(exSoftware)
@@ -5407,7 +5269,7 @@ func pgpRotate(conn *db.Store, configDir, appName, securityContact string, cfg *
 	}
 }
 
-func recoverPGPRotation(conn *db.Store, configDir string, logMgr *applog.Manager, keyservers []string, appName, securityContact string) error {
+func recoverPGPRotation(conn *db.Store, configDir string, logMgr *applog.Manager, keyservers []string) error {
 	secret, err := security.GetOrCreateSecret(conn, security.SecretInstallationSecret)
 	if err != nil {
 		return err
@@ -5416,56 +5278,13 @@ func recoverPGPRotation(conn *db.Store, configDir string, logMgr *applog.Manager
 	if err != nil {
 		return err
 	}
-	migratedLegacyKey := false
 	if !found {
-		publicArmor, publicErr := pgp.LoadPublic(configDir)
-		if publicErr == nil {
-			fingerprint, fingerprintErr := pgp.FingerprintPublic(publicArmor)
-			if fingerprintErr != nil {
-				return fingerprintErr
-			}
-			if len(fingerprint) == 64 {
-				privateArmor, privateErr := pgp.LoadPrivateArmor(configDir, secret)
-				if privateErr != nil {
-					return fmt.Errorf("load legacy v6 private key for migration: %w", privateErr)
-				}
-				oldPrivate, privateErr := pgp.ParsePrivate(privateArmor)
-				if privateErr != nil || pgp.Fingerprint(oldPrivate) != fingerprint {
-					return errors.New("legacy v6 PGP keypair does not match")
-				}
-				newKey, rotateErr := pgp.Rotate(appName, securityContact, oldPrivate)
-				if rotateErr != nil {
-					return fmt.Errorf("generate v4 replacement for legacy PGP key: %w", rotateErr)
-				}
-				if stageErr := pgp.StageRotation(configDir, newKey, secret); stageErr != nil {
-					_ = pgp.RemoveStagedRotation(configDir)
-					return fmt.Errorf("stage legacy PGP key migration: %w", stageErr)
-				}
-				commitErr := pgp.CommitRotation(context.Background(), conn, newKey, fingerprint, oldPrivate, time.Now())
-				rotationRecovered, recoveryErr := pgp.RecoverRotation(conn, configDir, secret)
-				if recoveryErr != nil {
-					return errors.Join(fmt.Errorf("recover legacy PGP key migration: %w", recoveryErr), commitErr)
-				}
-				if commitErr != nil && !rotationRecovered {
-					return fmt.Errorf("commit legacy PGP key migration: %w", commitErr)
-				}
-				metadata, found, err = pgp.ReadRotationMetadata(conn)
-				if err != nil || !found || metadata.Fingerprint != newKey.Fingerprint {
-					return errors.New("legacy PGP key migration did not persist v4 metadata")
-				}
-				migratedLegacyKey = rotationRecovered || commitErr == nil
-			} else if err := pgp.AdoptPublicKeyMetadata(conn, configDir); err != nil {
-				return err
-			}
-		} else if !errors.Is(publicErr, os.ErrNotExist) {
-			return publicErr
-		}
+		return nil
 	}
 	recovered, err := pgp.RecoverRotation(conn, configDir, secret)
 	if err != nil {
 		return err
 	}
-	recovered = recovered || migratedLegacyKey
 	if !recovered {
 		return nil
 	}
@@ -5707,7 +5526,7 @@ func pgpImport(conn *db.Store, configDir, file, appName, securityContact string,
 
 	fingerprint := pgp.Fingerprint(entity)
 	if len(fingerprint) != 40 {
-		log.Printf("pgp import: only OpenPGP v4 keys with 40-character fingerprints are supported; already-installed legacy v6 keys are migrated at startup")
+		log.Printf("pgp import: only OpenPGP v4 keys with 40-character fingerprints are supported")
 		os.Exit(exConfig)
 	}
 	createdAt := entity.PrimaryKey.CreationTime
@@ -5972,7 +5791,7 @@ func finishStagedEncryptionKeyRotation(conn *db.Store, cfg *config.AppConfig, ne
 		return errors.New("staged encryption key matches the active key")
 	}
 	oldVersion := cfg.Security.EncryptionKeyVersion
-	oldDNS := cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values
+	oldDNS := cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values
 	oldBackupPassword := cfg.Backup.Encryption.Password
 	reencryptedDNS, err := config.ReencryptDNSCredentials(oldDNS, oldKey, newKey)
 	if err != nil {
@@ -5984,26 +5803,26 @@ func finishStagedEncryptionKeyRotation(conn *db.Store, cfg *config.AppConfig, ne
 	}
 	cfg.Security.EncryptionKey = newKeyB64
 	cfg.Security.EncryptionKeyVersion = version
-	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = reencryptedDNS
+	cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values = reencryptedDNS
 	cfg.Backup.Encryption.Password = reencryptedBackupPassword
 	if err := config.StageEncryptionKeyRotation(newKeyB64, version); err != nil {
 		cfg.Security.EncryptionKey = oldKeyB64
 		cfg.Security.EncryptionKeyVersion = oldVersion
-		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
+		cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values = oldDNS
 		cfg.Backup.Encryption.Password = oldBackupPassword
 		return fmt.Errorf("stage secrets file: %w", err)
 	}
 	if err := security.RotateEncryptionKeyData(conn, oldKey, newKey, time.Now()); err != nil {
 		cfg.Security.EncryptionKey = oldKeyB64
 		cfg.Security.EncryptionKeyVersion = oldVersion
-		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
+		cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values = oldDNS
 		cfg.Backup.Encryption.Password = oldBackupPassword
 		return fmt.Errorf("re-encrypt database values: %w", err)
 	}
 	if err := config.ActivateStagedEncryptionKey(); err != nil {
 		cfg.Security.EncryptionKey = oldKeyB64
 		cfg.Security.EncryptionKeyVersion = oldVersion
-		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
+		cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values = oldDNS
 		cfg.Backup.Encryption.Password = oldBackupPassword
 		return fmt.Errorf("activate staged secrets file: %w", err)
 	}
@@ -6026,27 +5845,6 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 		os.Exit(exNoPerm)
 	}
 	dirs := paths.GetDirectories()
-	if args[0] == "adopt-legacy" {
-		if len(args) != 1 {
-			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.security_usage"))
-			os.Exit(exUsage)
-		}
-		running, runningErr := restoreServiceIsRunning(dirs.PID, cfg, "")
-		if runningErr != nil {
-			log.Printf("security adoption: cannot verify that the service is stopped: %v", runningErr)
-			os.Exit(exIoErr)
-		}
-		if running {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.restore_service_running"))
-			os.Exit(exConfig)
-		}
-		if !requireTypedConfirmation("BACKUP VERIFIED", "") {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_adopt_cancelled"))
-			os.Exit(exConfig)
-		}
-		adoptSecurityReports(cfg, dirs.DB)
-		return
-	}
 	conn, err := openMaintenanceDB(cfg, dirs)
 	if err != nil {
 		log.Printf("security: failed to open database: %v", err)
@@ -6171,27 +5969,6 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 		logMgr.Close()
 	}
 	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.security_updated", "tracking_id", trackingID, "old_status", localizedSecurityReportStatus(oldStatus), "new_status", localizedSecurityReportStatus(newStatus)))
-}
-
-func adoptSecurityReports(cfg *config.AppConfig, dbDir string) {
-	store, err := db.OpenExistingForAdoption(&cfg.Database, dbDir)
-	if err != nil {
-		log.Printf("security adoption: open existing database: %v", err)
-		os.Exit(exIoErr)
-	}
-	defer func() { _ = store.Close() }()
-	creditKey, _ := base64.StdEncoding.DecodeString(cfg.Security.EncryptionKey)
-	decodeCredit := func(value string) (string, error) {
-		return security.DecodeLegacySecurityCredit(creditKey, value)
-	}
-	if err := db.AdoptLegacySecurityReports(context.Background(), store, decodeCredit); err != nil {
-		log.Printf("security adoption failed: %v", err)
-		os.Exit(exIoErr)
-	}
-	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.security_adopt_done"))
-	if cfg.Database.NormalizedDriver() == "mysql" {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.security_adopt_mysql_retained"))
-	}
 }
 
 func safeSecurityLogField(value string) string {
@@ -6529,27 +6306,22 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 			timestamp := time.Now().Format("2006-01-02_150405")
 			backupFile = filepath.Join(backupDir, fmt.Sprintf("ipgaze_backup_%s.tar.gz", timestamp))
 		}
-		if filepath.Clean(filepath.Dir(backupFile)) == backupTargets.Primary || filepath.Clean(filepath.Dir(backupFile)) == backupTargets.Fallback {
-			if err := backupTargets.recordSuccess(filepath.Dir(backupFile)); err != nil {
-				log.Printf("Backup location state could not be prepared: %v", err)
-				os.Exit(exIoErr)
-			}
-		}
 		cliLogMgr, cliLogErr := applog.NewManager(logsDir, buildLogConfig(cfg))
 		if cliLogErr != nil {
 			cliLogMgr = nil
 		} else {
 			defer cliLogMgr.Close()
 		}
-		if err := maintenanceBackup(cfg, configDir, dataDir, dirs.DB, backupFile, includeSSL, includeData, true, cliLogMgr); err != nil {
+		backupDirForFile := filepath.Clean(filepath.Dir(backupFile))
+		var recordLocation func() error
+		if backupDirForFile == backupTargets.Primary || backupDirForFile == backupTargets.Fallback {
+			recordLocation = func() error { return backupTargets.recordSuccess(backupDirForFile) }
+		}
+		if err := runManualBackupAndRecordLocation(func() error {
+			return maintenanceBackup(cfg, configDir, dataDir, dirs.DB, backupFile, includeSSL, includeData, true, cliLogMgr)
+		}, recordLocation); err != nil {
 			log.Printf("Backup failed: %v", err)
 			os.Exit(exIoErr)
-		}
-		if filepath.Clean(filepath.Dir(backupFile)) == backupTargets.Primary || filepath.Clean(filepath.Dir(backupFile)) == backupTargets.Fallback {
-			if err := backupTargets.recordSuccess(filepath.Dir(backupFile)); err != nil {
-				log.Printf("Backup succeeded but backup.state update failed: %v", err)
-				os.Exit(exIoErr)
-			}
 		}
 		backupPassword, passwordErr := config.ResolveBackupEncryptionPassword(cfg)
 		if passwordErr != nil {
@@ -6691,12 +6463,11 @@ func maskConfigShowSentinels(node *yaml.Node, prefix string) {
 		return
 	}
 	secretPaths := map[string]struct{}{
-		"server.token":                          {},
+		"server.operator_token":                 {},
 		"server.metrics.auth.tokens.prometheus": {}, "server.metrics.auth.tokens.grafana": {}, "server.metrics.auth.tokens.loki": {},
-		"db.token": {}, "db.password": {}, "db.url": {}, "cache.password": {}, "cache.url": {},
+		"db.token": {}, "db.password": {}, "db.url": {}, "db.cache.password": {}, "db.cache.url": {},
 		"security.encryption_key": {}, "security.previous_encryption_key": {},
 		"backup.encryption.password": {}, "server.pages.contact.captcha_secret_key": {},
-		"server.ssl.letsencrypt.dns_credentials.credentials_encrypted": {},
 	}
 	for index := 0; index+1 < len(node.Content); index += 2 {
 		key := node.Content[index]
@@ -6746,9 +6517,9 @@ func outputPreferenceEnvironment(path string) string {
 
 func configLayerForKey(cfg *config.AppConfig, path string) (string, string) {
 	flags := map[string]string{
-		"data.dir": "data", "log.dir": "log", "cache.dir": "cache", "backup.dir": "backup",
+		"data.dir": "data", "logging.dir": "log", "cache.dir": "cache", "backup.dir": "backup",
 		"server.port": "port", "server.address": "address", "server.mode": "mode",
-		"server.i2p.enabled": "i2p", "server.baseurl": "baseurl", "server.daemonize": "daemon",
+		"server.i2p.enabled": "i2p", "server.base_path": "baseurl", "server.daemonize": "daemon",
 		"output.color": "color",
 	}
 	if name := flags[path]; name != "" && commandFlagWasSet(name) {
@@ -6785,7 +6556,7 @@ func configEnvironmentSource(path string) string {
 		return variable
 	}
 	environment := map[string]string{
-		"data.dir": "DATA_DIR", "log.dir": "LOG_DIR", "cache.dir": "CACHE_DIR",
+		"data.dir": "DATA_DIR", "logging.dir": "LOG_DIR", "cache.dir": "CACHE_DIR",
 		"backup.dir": "BACKUP_DIR", "server.port": "PORT", "server.address": "LISTEN",
 		"server.mode": "MODE",
 	}
@@ -7007,7 +6778,7 @@ func isDatabaseEmpty(conn *db.Store) bool {
 
 // maintenanceMode implements `--maintenance mode [production|development|debug]` per
 // AI.md PART 5 "Mode change authorization flow": read-only when no argument is
-// given; changing the mode requires `server.token` OR root (requireOperatorAuth).
+// given; changing the mode requires `server.operator_token` OR root (requireOperatorAuth).
 func maintenanceMode(args []string, cfg *config.AppConfig) {
 	if len(args) == 0 {
 		mode := appmode.GetAppModeString()
@@ -7110,7 +6881,7 @@ func maintenanceSetup(configPath string, cfg *config.AppConfig, dirs paths.Direc
 }
 
 // maintenanceToken implements `--maintenance token <list|revoke>` per AI.md
-// PART 11 "Operator revocation" — operator-only via CLI (server.token OR root).
+// PART 11 "Operator revocation" — operator-only via CLI (server.operator_token OR root).
 func maintenanceToken(args []string, cfg *config.AppConfig, configDir, logsDir string, dirs paths.Directories) {
 	if len(args) == 0 {
 		printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.token_usage"))
@@ -7189,7 +6960,7 @@ func maintenanceTokenList(conn *db.Store) {
 func maintenanceTokenRevoke(conn *db.Store, prefix, logsDir string, cfg *config.AppConfig) {
 	ctx, cancel := context.WithTimeout(context.Background(), writeQueryTimeout)
 	defer cancel()
-	rows, err := conn.QueryContext(ctx, `SELECT `+conn.APITokenIDColumn()+`, owner_id, kind, token_hash FROM api_tokens WHERE token_prefix LIKE ? AND revoked_at IS NULL`, prefix+"%")
+	rows, err := conn.QueryContext(ctx, `SELECT id, owner_id, kind, token_hash FROM api_tokens WHERE token_prefix LIKE ? AND revoked_at IS NULL`, prefix+"%")
 	if err != nil {
 		log.Printf("token revoke: lookup failed: %v", err)
 		os.Exit(exIoErr)
@@ -7248,7 +7019,7 @@ func maintenanceTokenRevoke(conn *db.Store, prefix, logsDir string, cfg *config.
 		_ = tokenRows.Close()
 		_, err = conn.ExecContext(ctx, `UPDATE api_tokens SET revoked_at = ?, revoked_reason = ? WHERE owner_id = ? AND revoked_at IS NULL`, now, "owner revoked via --maintenance token revoke", match.ownerID)
 	} else {
-		_, err = conn.ExecContext(ctx, `UPDATE api_tokens SET revoked_at = ?, revoked_reason = ? WHERE `+conn.APITokenIDColumn()+` = ? AND revoked_at IS NULL`, now, "revoked via --maintenance token revoke", match.id)
+		_, err = conn.ExecContext(ctx, `UPDATE api_tokens SET revoked_at = ?, revoked_reason = ? WHERE id = ? AND revoked_at IS NULL`, now, "revoked via --maintenance token revoke", match.id)
 	}
 	if err != nil {
 		log.Printf("token revoke: update failed: %v", err)
@@ -7403,7 +7174,7 @@ func maintenanceDataExport(conn *db.Store, ownerID, outputPath, logsDir string, 
 	if err := conn.QueryRowContext(ctx, `SELECT created_at, last_seen_at FROM owners WHERE id = ?`, ownerID).Scan(&createdAt, &lastSeenAt); err != nil {
 		return err
 	}
-	rows, err := conn.QueryContext(ctx, `SELECT token_prefix, kind, COALESCE(name,''), created_at, last_used_at, expires_at, revoked_at FROM api_tokens WHERE owner_id = ? ORDER BY created_at, `+conn.APITokenIDColumn()+``, ownerID)
+	rows, err := conn.QueryContext(ctx, `SELECT token_prefix, kind, COALESCE(name,''), created_at, last_used_at, expires_at, revoked_at FROM api_tokens WHERE owner_id = ? ORDER BY created_at, id`, ownerID)
 	if err != nil {
 		return err
 	}
@@ -7623,7 +7394,7 @@ func maintenanceCompliance(args []string, cfg *config.AppConfig, logsDir string,
 		"export", localizedCLIBoolean(cfg.Privacy.Retention.ExportAvailable),
 		"deletion", localizedCLIBoolean(cfg.Privacy.Retention.DeletionAvailable),
 		"consent", localizedCLIBoolean(cfg.Privacy.Consent.ShowUntilAcknowledged),
-		"tls", localizedCLIBoolean(cfg.Server.SSL.Enabled),
+		"tls", string(cfg.Server.SSL.Enabled),
 		"letsencrypt", localizedCLIBoolean(cfg.Server.SSL.LetsEncrypt.Enabled),
 		"keyservers", localizedCLIBoolean(len(cfg.Web.Security.Keyservers) > 0), "log_level", effectiveLogLevel(cfg),
 		"owners", strconv.FormatInt(owners, 10), "tokens", strconv.FormatInt(activeTokens, 10), "reports", strconv.FormatInt(openReports, 10),
@@ -7662,12 +7433,28 @@ func configuredAuditFilename(cfg *config.AppConfig) string {
 func recentComplianceEvents(path string, since time.Time) (map[string]int, error) {
 	events := make(map[string]int)
 	paths := []string{path}
-	archives, err := filepath.Glob(path + ".*")
-	if err != nil {
-		return nil, err
+	archiveDir := filepath.Join(filepath.Dir(path), "audit")
+	entries, err := os.ReadDir(archiveDir)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read audit archive directory: %w", err)
 	}
-	paths = append(paths, archives...)
+	for _, entry := range entries {
+		if entry.IsDir() || !isAuditArchiveName(filepath.Base(path), entry.Name()) {
+			continue
+		}
+		paths = append(paths, filepath.Join(archiveDir, entry.Name()))
+	}
 	for _, entryPath := range paths {
+		info, statErr := os.Lstat(entryPath)
+		if os.IsNotExist(statErr) {
+			continue
+		}
+		if statErr != nil {
+			return nil, statErr
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
 		file, err := os.Open(entryPath)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -7688,17 +7475,12 @@ func recentComplianceEvents(path string, since time.Time) (map[string]int, error
 		scanner := bufio.NewScanner(input)
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for scanner.Scan() {
-			var event struct {
-				Time     string `json:"time"`
-				Event    string `json:"event"`
-				Category string `json:"category"`
-			}
-			if json.Unmarshal(scanner.Bytes(), &event) != nil || event.Category != "compliance" {
+			eventCode, category, at, ok := parseComplianceAuditLine(scanner.Bytes())
+			if !ok || category != "compliance" {
 				continue
 			}
-			at, err := time.Parse(time.RFC3339Nano, event.Time)
-			if err == nil && !at.Before(since) {
-				events[event.Event]++
+			if !at.Before(since) {
+				events[eventCode]++
 			}
 		}
 		scanErr := scanner.Err()
@@ -7711,6 +7493,78 @@ func recentComplianceEvents(path string, since time.Time) (map[string]int, error
 		}
 	}
 	return events, nil
+}
+
+func isAuditArchiveName(filename, name string) bool {
+	value := strings.TrimPrefix(name, filename+".")
+	if value == name {
+		return false
+	}
+	value = strings.TrimSuffix(value, ".gz")
+	date := value
+	if len(value) > len("2006-01-02") {
+		if value[len("2006-01-02")] != '.' {
+			return false
+		}
+		if _, err := strconv.Atoi(value[len("2006-01-02")+1:]); err != nil {
+			return false
+		}
+		date = value[:len("2006-01-02")]
+	}
+	_, err := time.Parse("2006-01-02", date)
+	return err == nil
+}
+
+func parseComplianceAuditLine(line []byte) (eventCode, category string, at time.Time, ok bool) {
+	if strings.HasPrefix(string(line), "CEF:0|") {
+		fields := strings.SplitN(string(line), "|", 8)
+		if len(fields) != 8 {
+			return "", "", time.Time{}, false
+		}
+		var timestamp string
+		for _, field := range strings.Fields(fields[7]) {
+			key, value, found := strings.Cut(field, "=")
+			if !found {
+				continue
+			}
+			switch key {
+			case "cat":
+				category = value
+			case "rt":
+				timestamp = value
+			}
+		}
+		milliseconds, err := strconv.ParseInt(timestamp, 10, 64)
+		if err != nil {
+			return "", "", time.Time{}, false
+		}
+		return fields[4], category, time.UnixMilli(milliseconds).UTC(), true
+	}
+	var event struct {
+		Time     int64  `json:"time"`
+		TimeDT   string `json:"time_dt"`
+		Metadata struct {
+			EventCode string `json:"event_code"`
+		} `json:"metadata"`
+		Unmapped struct {
+			Category string `json:"category"`
+		} `json:"unmapped"`
+	}
+	if json.Unmarshal(line, &event) != nil {
+		return "", "", time.Time{}, false
+	}
+	if event.TimeDT != "" {
+		parsed, parseErr := time.Parse(time.RFC3339Nano, event.TimeDT)
+		if parseErr != nil {
+			return "", "", time.Time{}, false
+		}
+		at = parsed
+	} else if event.Time > 0 {
+		at = time.UnixMilli(event.Time).UTC()
+	} else {
+		return "", "", time.Time{}, false
+	}
+	return event.Metadata.EventCode, event.Unmapped.Category, at, event.Metadata.EventCode != ""
 }
 
 func verifyAuditLogIntegrity(path string) (entries int, brokenLine int, err error) {
@@ -7742,9 +7596,25 @@ func verifyAuditLogIntegrity(path string) (entries int, brokenLine int, err erro
 		entries++
 		line := append([]byte(nil), scanner.Bytes()...)
 		var entry struct {
-			Prev string `json:"prev"`
+			Prev     string `json:"prev"`
+			Unmapped struct {
+				Prev string `json:"prev"`
+			} `json:"unmapped"`
 		}
-		if json.Unmarshal(line, &entry) != nil || entry.Prev != previous {
+		decodeErr := json.Unmarshal(line, &entry)
+		entryPrev := entry.Unmapped.Prev
+		if entryPrev == "" {
+			entryPrev = entry.Prev
+		}
+		if decodeErr != nil {
+			for _, field := range strings.Fields(string(line)) {
+				if value, found := strings.CutPrefix(field, "cs1="); found {
+					entryPrev = value
+					break
+				}
+			}
+		}
+		if entryPrev == "" || entryPrev != previous {
 			return entries, entries, nil
 		}
 		digest := sha256.Sum256(line)
@@ -7784,30 +7654,40 @@ func runDatasetUpdateWithRefresh(ctx context.Context, update func(context.Contex
 	return err
 }
 
+type schedulerOverlayHealthManager interface {
+	HealthCheckContext(context.Context) error
+	RequestRestartContext(context.Context, error)
+}
+
+func runSchedulerOverlayHealth(ctx context.Context, manager schedulerOverlayHealthManager) error {
+	err := manager.HealthCheckContext(ctx)
+	if err != nil && ctx.Err() == nil {
+		manager.RequestRestartContext(ctx, err)
+	}
+	return err
+}
+
 func schedulerTaskDefinitions() []schedulerTaskDefinition {
 	return []schedulerTaskDefinition{
-		{id: "ssl_renewal", defaultSchedule: "0 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.SSLRenewal }},
+		{id: "ssl_renewal", defaultSchedule: "0 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
 		{id: "geoip_update", defaultSchedule: "0 3 * * 0", defaultEnabled: true, defaultRetry: true, defaultRetryDelay: time.Hour, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.GeoIPUpdate }},
 		{id: "blocklist_update", defaultSchedule: "0 4 * * *", defaultEnabled: true, defaultRetry: true, defaultRetryDelay: time.Hour, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.BlocklistUpdate }},
-		{id: "security_cleanup", defaultSchedule: "30 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.SecurityCleanup }},
-		{id: "cookie_key_rotation", defaultSchedule: "20 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.CookieKeyRotation }},
-		{id: "keyserver_retry", defaultSchedule: "@every 15m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.KeyserverRetry }},
-		{id: "token_cleanup", defaultSchedule: "@every 15m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.TokenCleanup }},
-		{id: "ip_block_cleanup", defaultSchedule: "@every 1m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.IPBlockCleanup }},
-		{id: "threat_update", defaultSchedule: "30 4 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.ThreatUpdate }},
+		{id: "security_cleanup", defaultSchedule: "30 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
+		{id: "cookie_key_rotation", defaultSchedule: "20 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
+		{id: "keyserver_retry", defaultSchedule: "@every 15m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
+		{id: "token_cleanup", defaultSchedule: "@every 15m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
+		{id: "ip_block_cleanup", defaultSchedule: "@every 1m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
 		{id: "cve_update", defaultSchedule: "0 5 * * *", defaultEnabled: true, defaultRetry: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.CVEUpdate }},
 		{id: "update_check", defaultSchedule: "0 6 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.UpdateCheck }},
-		{id: "log_rotation", defaultSchedule: "0 0 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.LogRotation }},
+		{id: "log_rotation", defaultSchedule: "0 0 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
 		{id: "backup_daily", defaultSchedule: "0 2 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.BackupDaily }},
 		{id: "backup_hourly", defaultSchedule: "@hourly", defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.BackupHourly }},
-		{id: "disk_check", defaultSchedule: "@every 5m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.DiskCheck }},
-		{id: "database_check", defaultSchedule: "@every 1m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.DatabaseCheck }},
-		{id: "healthcheck_self", defaultSchedule: "@every 5m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.HealthcheckSelf }},
-		{id: "health_probe", defaultSchedule: "@every 30s", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.HealthProbe }},
-		{id: "tor_health", defaultSchedule: "@every 10m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.TorHealth }},
-		{id: "i2p_health", defaultSchedule: "@every 10m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.I2PHealth }},
-		{id: "public_ip_refresh", defaultSchedule: "@every 12h", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.PublicIPRefresh }},
-		{id: "health_dataset_refresh", defaultSchedule: "@every 1m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.HealthDatasetRefresh }},
+		{id: "disk_check", defaultSchedule: "@every 5m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
+		{id: "database_check", defaultSchedule: "@every 1m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
+		{id: "healthcheck_self", defaultSchedule: "@every 5m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
+		{id: "health_probe", defaultSchedule: "@every 30s", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
+		{id: "tor_health", defaultSchedule: "@every 10m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
+		{id: "i2p_health", defaultSchedule: "@every 10m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(config.ScheduleTasksConfig) config.TaskScheduleConfig { return config.TaskScheduleConfig{} }},
 	}
 }
 
@@ -7833,6 +7713,16 @@ func configureSchedulerTasks(sched *scheduler.Scheduler, tasks config.ScheduleTa
 			return fmt.Errorf("configure scheduler task %s: %w", definition.id, err)
 		}
 	}
+	if _, err := sched.ConfigureTask(
+		"public_ip_refresh",
+		"@every 12h",
+		tasks.PublicIPRefresh.Enabled == nil || *tasks.PublicIPRefresh.Enabled,
+		taskTimeout("public_ip_refresh", config.TaskScheduleConfig{}),
+		false,
+		5*time.Minute,
+	); err != nil {
+		return fmt.Errorf("configure scheduler task public_ip_refresh: %w", err)
+	}
 	return nil
 }
 
@@ -7842,6 +7732,10 @@ func enabledFor(defaultEnabled bool, taskCfg config.TaskScheduleConfig) bool {
 		return *taskCfg.Enabled
 	}
 	return defaultEnabled
+}
+
+func publicIPRefreshEnabled(taskCfg config.PublicIPRefreshTaskConfig) bool {
+	return taskCfg.Enabled == nil || *taskCfg.Enabled
 }
 
 func retryEnabled(defaultEnabled bool, taskCfg config.TaskScheduleConfig) bool {
@@ -7880,7 +7774,7 @@ func taskTimeout(taskID string, taskCfg config.TaskScheduleConfig) time.Duration
 }
 
 func taskScheduleLocation() *time.Location {
-	if current := config.Get(); current != nil && current.Scheduler.Timezone != "" {
+	if current := config.GetCurrentServerConfig(); current != nil && current.Scheduler.Timezone != "" {
 		return taskScheduleLocationFor(current.Scheduler.Timezone)
 	}
 	return time.Local
@@ -7909,7 +7803,7 @@ func defaultTaskSchedule(taskID string) string {
 		return "@every 15m"
 	case "healthcheck_self", "disk_check":
 		return "@every 5m"
-	case "database_check", "ip_block_cleanup", "health_dataset_refresh":
+	case "database_check", "ip_block_cleanup":
 		return "@every 1m"
 	case "backup_hourly":
 		return "@hourly"
@@ -7937,17 +7831,16 @@ func initializeRandomizedSchedulerSchedules(cfg *config.AppConfig, persist func(
 	}
 	tasks := []struct {
 		key      string
-		legacy   string
 		weekly   bool
 		schedule *string
 	}{
-		{key: "scheduler.geoip_update.schedule", legacy: "0 3 * * 0", weekly: true, schedule: &cfg.Scheduler.GeoIPUpdate.Schedule},
-		{key: "scheduler.blocklist_update.schedule", legacy: "0 4 * * *", schedule: &cfg.Scheduler.BlocklistUpdate.Schedule},
-		{key: "scheduler.cve_update.schedule", legacy: "0 5 * * *", schedule: &cfg.Scheduler.CVEUpdate.Schedule},
-		{key: "scheduler.update_check.schedule", legacy: "0 6 * * *", schedule: &cfg.Scheduler.UpdateCheck.Schedule},
+		{key: "scheduler.geoip_update.schedule", weekly: true, schedule: &cfg.Scheduler.GeoIPUpdate.Schedule},
+		{key: "scheduler.blocklist_update.schedule", schedule: &cfg.Scheduler.BlocklistUpdate.Schedule},
+		{key: "scheduler.cve_update.schedule", schedule: &cfg.Scheduler.CVEUpdate.Schedule},
+		{key: "scheduler.update_check.schedule", schedule: &cfg.Scheduler.UpdateCheck.Schedule},
 	}
 	for _, task := range tasks {
-		if *task.schedule != "" && *task.schedule != task.legacy {
+		if *task.schedule != "" {
 			continue
 		}
 		schedule, err := randomizedThirdPartySchedule(task.weekly)
@@ -7979,13 +7872,6 @@ func schedulerConfigFromConfig(cfg config.ScheduleConfig) scheduler.SchedulerRun
 	runConfig := scheduler.DefaultConfig()
 	if cfg.Timezone != "" {
 		runConfig.Timezone = cfg.Timezone
-	}
-	if cfg.CatchUpWindow != "" {
-		if catchUpWindow, err := time.ParseDuration(cfg.CatchUpWindow); err != nil || catchUpWindow <= 0 {
-			log.Printf("WARN config: invalid scheduler.catch_up_window %q; using default %s", cfg.CatchUpWindow, runConfig.CatchUpWindow)
-		} else {
-			runConfig.CatchUpWindow = catchUpWindow
-		}
 	}
 	return runConfig
 }
@@ -8021,6 +7907,16 @@ func runDailyBackupPair(createIncremental, createFull, restorePreviousIncrementa
 	return nil
 }
 
+func runManualBackupAndRecordLocation(createBackup, recordLocation func() error) error {
+	if err := createBackup(); err != nil {
+		return err
+	}
+	if recordLocation != nil {
+		return recordLocation()
+	}
+	return nil
+}
+
 func backupDailyFailure(logMgr *applog.Manager, err error) error {
 	return backupTaskFailure(logMgr, "backup_daily", err)
 }
@@ -8044,7 +7940,7 @@ func backupTaskFailure(logMgr *applog.Manager, taskID string, err error) error {
 	}
 	if logMgr != nil {
 		logMgr.WriteAuditEvent("", "backup.failed", "backup", "error", "failure", "", map[string]any{
-			"error": sanitizeAuditError(config.Get(), err),
+			"error": sanitizeAuditError(config.GetCurrentServerConfig(), err),
 		})
 		return &backupFailureAuditError{taskID: taskID, err: err}
 	}
@@ -8081,7 +7977,8 @@ func restoreBackupFile(path string, contents []byte, existed bool) error {
 		return err
 	}
 	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath) //nolint:errcheck
+	//nolint:errcheck
+	defer os.Remove(tmpPath)
 	if _, err := tmp.Write(contents); err != nil {
 		return errors.Join(err, tmp.Close())
 	}
@@ -8114,7 +8011,7 @@ func maintenanceBackupAtWithSnapshot(cfg *config.AppConfig, configDir, dataDir, 
 		}
 		logMgr.WriteAuditEvent("", "backup.failed", "backup", "error", "failure", "", map[string]any{
 			"filename": filepath.Base(backupFile),
-			"error":    sanitizeAuditError(config.Get(), backupErr),
+			"error":    sanitizeAuditError(config.GetCurrentServerConfig(), backupErr),
 		})
 	}()
 	if snapshotFiles == nil {
@@ -8521,6 +8418,9 @@ func verifyBackupWithLimits(backupFile, password string, layout backupArchiveLay
 	}
 	backupType, _ := manifest["type"].(string)
 	if backupType == "full" || backupType == "incremental" {
+		if backupManifestSourceDriver(manifest) == "" {
+			return fmt.Errorf("check 5 (manifest readable): source_driver is missing or unsupported")
+		}
 		snapshotAt, ok := manifest["snapshot_at"].(string)
 		if !ok {
 			return fmt.Errorf("check 5 (manifest readable): snapshot_at is missing")
@@ -8817,9 +8717,6 @@ func readBackupManifest(archiveBytes []byte) (map[string]interface{}, error) {
 
 func restoreBackupType(manifest map[string]interface{}) string {
 	backupType, _ := manifest["type"].(string)
-	if backupType == "" {
-		return "full"
-	}
 	return backupType
 }
 
@@ -8830,19 +8727,10 @@ func backupManifestSourceDriver(manifest map[string]interface{}) string {
 			return ""
 		}
 		switch strings.ToLower(strings.TrimSpace(driver)) {
-		case "sqlite", "postgres", "mysql", "mariadb", "libsql", "mssql":
+		case "sqlite", "postgres", "mysql", "libsql", "mssql":
 			return strings.ToLower(strings.TrimSpace(driver))
 		default:
 			return ""
-		}
-	}
-	contents, ok := manifest["contents"].([]interface{})
-	if !ok {
-		return ""
-	}
-	for _, entry := range contents {
-		if entry == "server.db" {
-			return "sqlite"
 		}
 	}
 	return ""
@@ -9125,10 +9013,10 @@ func completeRestorePending(path string) error {
 // and wasn't restored.
 func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *config.AppConfig, dirs paths.Directories, logMgr *applog.Manager) {
 	restoreLimits := backupRestoreLimits(cfg)
-	targetOperatorToken := cfg.Server.Token
+	targetOperatorToken := cfg.Server.OperatorToken
 	generatedTargetOperatorToken := false
 	// Authorization per AI.md PART 5 "Restore authorization flow": allowed on
-	// first-run (nothing to protect), otherwise requires server.token OR root
+	// first-run (nothing to protect), otherwise requires server.operator_token OR root
 	// (requireOperatorAuth already grants root a bypass via isElevated()).
 	firstRun := false
 	if conn, err := openMaintenanceDB(cfg, dirs); err == nil {
@@ -9254,10 +9142,9 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		}
 	}
 	sourceDriver := backupManifestSourceDriver(manifest)
-	if sourceDriver == "" && backupType == "incremental" {
-		if baseManifest, readErr := readBackupManifest(baseArchiveBytes); readErr == nil {
-			sourceDriver = backupManifestSourceDriver(baseManifest)
-		}
+	if sourceDriver == "" {
+		log.Printf("Restore: backup manifest has a missing or unsupported source_driver")
+		os.Exit(exIoErr)
 	}
 	if backupType == "full" || backupType == "incremental" {
 		layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDir: cfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
@@ -9292,12 +9179,12 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			os.Exit(exIoErr)
 		}
 		generatedTargetOperatorToken = true
-		cfg.Server.Token = targetOperatorToken
+		cfg.Server.OperatorToken = targetOperatorToken
 		if err := config.SaveGeneratedOperatorToken(); err != nil {
 			log.Printf("Restore: persist target operator token: %v", err)
 			os.Exit(exIoErr)
 		}
-		if err := writeGeneratedSecretAudit(logMgr, "server.token"); err != nil {
+		if err := writeGeneratedSecretAudit(logMgr, "server.operator_token"); err != nil {
 			log.Printf("Restore: audit generated target operator token: %v", err)
 			os.Exit(exIoErr)
 		}
@@ -9342,7 +9229,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	}
 	extractedConfig := filepath.Join(tmpDir, filepath.Base(configDir))
 	extractedData := filepath.Join(tmpDir, filepath.Base(dataDir))
-	extractedDB, legacyDatabase := restoredDatabaseSource(tmpDir, dataDir)
+	extractedDB := restoredDatabaseSource(tmpDir)
 	appSecretsPath, pathErr := backupTempPath(tmpDir, "app_secrets.json")
 	if pathErr != nil {
 		log.Printf("Restore: resolve app_secrets.json: %v", pathErr)
@@ -9474,13 +9361,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	if regularDatabaseFile(archiveDatabasePath) && remoteTarget && sourceDriver == "sqlite" {
 		dbRestored = true
 	} else if regularDatabaseFile(archiveDatabasePath) && !remoteTarget {
-		var restoreErr error
-		if legacyDatabase {
-			restoreErr = restoreLegacyDatabaseFile(archiveDatabasePath, dbDir)
-		} else {
-			restoreErr = restoreBackupDatabaseDir(extractedDB, dbDir)
-		}
-		if restoreErr != nil {
+		if restoreErr := restoreBackupDatabaseDir(extractedDB, dbDir); restoreErr != nil {
 			log.Printf("Restore: failed to restore database: %v", restoreErr)
 			cleanupTempDir()
 			os.Exit(exIoErr)
@@ -9498,14 +9379,6 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	// — its absence is expected and must not be treated as an error.
 	dataRestored := false
 	if _, err := os.Stat(extractedData); err == nil {
-		if legacyDatabase {
-			legacyDatabaseFile := archiveDatabasePath
-			if err := os.Remove(legacyDatabaseFile); err != nil && !os.IsNotExist(err) {
-				log.Printf("Restore: failed to remove staged legacy database: %v", err)
-				cleanupTempDir()
-				os.Exit(exIoErr)
-			}
-		}
 		if err := restoreBackupDataDirPreservingDatabase(extractedData, dataDir); err != nil {
 			log.Printf("Restore: failed to restore data: %v", err)
 			cleanupTempDir()
@@ -9534,7 +9407,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		}
 		if generatedTargetOperatorToken {
 			if _, rotationErr := security.RotateSecretIfDueContext(context.Background(), conn, security.SecretCSRFTokenSecret, 0, time.Now()); rotationErr != nil {
-				log.Printf("WARN: CSRF secret rotation after server.token generation failed: %v", rotationErr)
+				log.Printf("WARN: CSRF secret rotation after server.operator_token generation failed: %v", rotationErr)
 			}
 		}
 		if rec, recErr := pgp.ActiveRecord(conn); recErr == nil && rec != nil {
@@ -9903,7 +9776,8 @@ func maintenanceBackupTestArchive(configDir string, cfg *config.AppConfig, dirs 
 	printBackupTestResult("Archive size", "pass", nil)
 	liveLayout := backupArchiveLayout{configDir: configDir, dataDir: dirs.Data, dbDir: dirs.DB, cacheDir: cfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 	failures := make([]error, 0, 4)
-	if verifyErr := verifyBackup(archivePath, password, liveLayout); verifyErr != nil {
+	restoreLimits := backupRestoreLimits(cfg)
+	if verifyErr := verifyBackupWithLimits(archivePath, password, liveLayout, restoreLimits); verifyErr != nil {
 		if errors.Is(verifyErr, errBackupPasswordMismatch) {
 			verifyErr = fmt.Errorf("password_mismatch: %w", verifyErr)
 		}
@@ -9942,6 +9816,7 @@ func maintenanceBackupTestArchive(configDir string, cfg *config.AppConfig, dirs 
 		}
 	}()
 	backupType, _ := manifest["type"].(string)
+	archivesToExtract := [][]byte{archive}
 	if backupType == "incremental" {
 		baseName, _ := manifest["base_backup"].(string)
 		baseRaw, err := os.ReadFile(filepath.Join(filepath.Dir(archivePath), baseName))
@@ -9959,14 +9834,10 @@ func maintenanceBackupTestArchive(configDir string, cfg *config.AppConfig, dirs 
 			reportBackupTestSkipped("incremental base decryption failed", "Incremental base extraction", "Archive extraction", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
 			return errors.Join(append(failures, err)...)
 		}
-		if err := extractBackupArchiveWithLimits(baseArchive, tmpDir, backupRestoreLimits(cfg)); err != nil {
-			printBackupTestResult("Incremental base extraction", "fail", err)
-			reportBackupTestSkipped("incremental base extraction failed", "Archive extraction", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
-			return errors.Join(append(failures, err)...)
-		}
+		archivesToExtract = [][]byte{baseArchive, archive}
 		printBackupTestResult("Incremental base", "pass", nil)
 	}
-	if err := extractBackupArchiveWithLimits(archive, tmpDir, backupRestoreLimits(cfg)); err != nil {
+	if err := extractBackupArchivesWithLimits(archivesToExtract, tmpDir, restoreLimits); err != nil {
 		printBackupTestResult("Archive extraction", "fail", err)
 		reportBackupTestSkipped("archive extraction failed", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
 		return errors.Join(append(failures, err)...)
@@ -9978,7 +9849,7 @@ func maintenanceBackupTestArchive(configDir string, cfg *config.AppConfig, dirs 
 		}
 	}
 	printBackupTestResult("Archive extraction", "pass", nil)
-	restoredDBDir, _ := restoredDatabaseSource(tmpDir, dirs.Data)
+	restoredDBDir := restoredDatabaseSource(tmpDir)
 	databaseRelativeDir, pathErr := filepath.Rel(tmpDir, restoredDBDir)
 	if pathErr != nil {
 		return fmt.Errorf("resolve restored database: %w", pathErr)
@@ -10575,7 +10446,8 @@ func randomAvailablePort() string {
 		if err != nil {
 			continue
 		}
-		ln.Close() //nolint:errcheck
+		//nolint:errcheck
+		ln.Close()
 		return candidate
 	}
 	return candidate
@@ -10602,15 +10474,18 @@ func statusProbeUsesTLS(httpPort, httpsPort string, sslEnabled bool) bool {
 }
 
 func localListenerUsesTLS(listenerPort string) bool {
-	cfg := config.Get()
+	cfg := config.GetCurrentServerConfig()
 	flagPort := ""
 	if port != nil {
 		flagPort = *port
 	}
 	if portSpec := resolveServerPort(flagPort, cfg); portSpec != "" {
 		httpPort, httpsPort := parsePortSpec(portSpec)
+		if listenerPort == httpsPort && httpsPort != "" {
+			return true
+		}
 		if listenerPort == httpPort {
-			sslEnabled := cfg != nil && cfg.Server.SSL.Enabled
+			sslEnabled := cfg != nil && effectiveTLSForConfig(cfg)
 			return statusProbeUsesTLS(httpPort, httpsPort, sslEnabled)
 		}
 	}
@@ -10624,15 +10499,44 @@ func loopbackTLSConfig() *tls.Config {
 	return &tls.Config{InsecureSkipVerify: true}
 }
 
-func resolveListenerAddresses(address, portSpec string, configuredSSL bool) (httpAddr, httpsAddr string, sslEnabled bool) {
+func resolveListenerAddresses(address, portSpec string, configuredSSL config.SSLMode, autoTLS bool) (httpAddr, httpsAddr string, sslEnabled bool) {
 	httpPort, httpsPort := parsePortSpec(portSpec)
 	if httpsPort != "" {
 		return listenAddress(address, httpPort), listenAddress(address, httpsPort), true
 	}
-	if configuredSSL || httpPort == "443" {
+	if configuredSSL == config.SSLModeTrue || configuredSSL == config.SSLModeAuto && autoTLS || httpPort == "443" {
 		return "", listenAddress(address, httpPort), true
 	}
 	return listenAddress(address, httpPort), "", false
+}
+
+func autoTLSEnabled(cfg *config.AppConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	if cfg.Server.SSL.LetsEncrypt.Enabled {
+		return true
+	}
+	manager := ssl.NewSSLManager(ssl.SSLManagerConfig{
+		CertPath: filepath.Join(config.ConfigDirectory(), "ssl"),
+		CertFile: cfg.Server.SSL.Cert,
+		KeyFile:  cfg.Server.SSL.Key,
+	})
+	return manager.HasValidCertificate(resolveCertificateDomains(cfg))
+}
+
+func effectiveTLSForConfig(cfg *config.AppConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	switch cfg.Server.SSL.Enabled {
+	case config.SSLModeTrue:
+		return true
+	case config.SSLModeFalse:
+		return false
+	default:
+		return autoTLSEnabled(cfg)
+	}
 }
 
 // resolveServerPort follows the startup precedence in AI.md PART 8: CLI flag,
@@ -10716,17 +10620,18 @@ func resolveCertificateDomains(cfg *config.AppConfig) []string {
 	if cfg == nil {
 		return nil
 	}
-	configured := cfg.Server.SSL.LetsEncrypt.Domains
-	if len(configured) > 0 {
-		return append([]string(nil), configured...)
-	}
-	domains := make([]string, 0, len(strings.Split(os.Getenv("DOMAIN"), ","))+1)
+	domains := make([]string, 0, len(strings.Split(os.Getenv("DOMAIN"), ","))+len(cfg.Server.SSL.LetsEncrypt.Domains)+1)
 	if startupURL, ok := netutil.BuildStartupURL(""); ok {
 		if parsed, err := url.Parse(startupURL); err == nil {
 			domains = append(domains, parsed.Hostname())
 		}
 	}
 	for _, domain := range domainutil.NormalizeDomainEntries(os.Getenv("DOMAIN")) {
+		if validCertificateDomain(domain) {
+			domains = append(domains, domain)
+		}
+	}
+	for _, domain := range cfg.Server.SSL.LetsEncrypt.Domains {
 		if validCertificateDomain(domain) {
 			domains = append(domains, domain)
 		}
@@ -10774,10 +10679,10 @@ func applicationURL(cfg *config.AppConfig) string {
 		return ""
 	}
 	scheme := "http"
-	if cfg.Server.SSL.Enabled {
+	if effectiveTLSForConfig(cfg) || cfg.Server.Port == "443" || strings.Contains(cfg.Server.Port, ",") {
 		scheme = "https"
 	}
-	return formatApplicationURL(scheme, applicationFQDN(cfg), cfg.Server.BaseURL)
+	return formatApplicationURL(scheme, applicationFQDN(cfg), cfg.Server.BasePath)
 }
 
 func formatApplicationURL(scheme, fqdn, configuredBaseURL string) string {
@@ -10824,7 +10729,7 @@ func smtpConfigFromAppConfig(cfg *config.AppConfig) email.SMTPConfig {
 		Port:     cfg.Notify.Email.SMTP.Port,
 		Username: cfg.Notify.Email.SMTP.Username,
 		Password: cfg.Notify.Email.SMTP.Password,
-		TLS:      cfg.Notify.Email.SMTP.TLS,
+		TLS:      cfg.Notify.Email.SMTP.TLS.Mode,
 		From:     fromEmail,
 		FromName: fromName,
 		FQDN:     applicationFQDN(cfg),
@@ -10934,7 +10839,7 @@ func writeSchedulerTaskFailureAudit(logMgr *applog.Manager, task *scheduler.Task
 	logMgr.WriteAuditEvent("", "scheduler.task_failed", "scheduler", "error", "failure", "", map[string]any{
 		"task_id":   task.ID,
 		"task_name": task.Name,
-		"error":     sanitizeAuditError(config.Get(), taskErr),
+		"error":     sanitizeAuditError(config.GetCurrentServerConfig(), taskErr),
 	})
 }
 
@@ -10986,7 +10891,7 @@ func sendAbuseDetectionEmail(cfg *config.AppConfig, send func(string, map[string
 	}
 	return send("security_alert", map[string]string{
 		"app_name": projectName,
-		"app_url":  cfg.Server.BaseURL,
+		"app_url":  cfg.Server.BasePath,
 		"event":    "Abuse Detection",
 		"details":  "The application detected and acted on abusive request activity.",
 		"ip":       "",
@@ -10995,12 +10900,12 @@ func sendAbuseDetectionEmail(cfg *config.AppConfig, send func(string, map[string
 }
 
 func sendConfiguredIPBlockedEmail(cfg *config.AppConfig, clientIP string, send func(string, map[string]string) bool) bool {
-	if cfg == nil || !cfg.Notify.Email.Events.IPBlocked || clientIP == "" || send == nil {
+	if cfg == nil || !cfg.Notify.Email.Events.Has("ip_blocked") || clientIP == "" || send == nil {
 		return false
 	}
 	return send("security_alert", map[string]string{
 		"app_name": projectName,
-		"app_url":  cfg.Server.BaseURL,
+		"app_url":  cfg.Server.BasePath,
 		"event":    "IP blocked",
 		"details":  "A configured IP block prevented a request.",
 		"ip":       clientIP,
@@ -11032,10 +10937,10 @@ func reportInstalledUpdate(update *updater.InstalledUpdate, cfg *config.AppConfi
 			"new_version":      update.NewVersion,
 		})
 	}
-	if cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateInstalled {
+	if cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Has("update_installed") {
 		sendOperatorEmail(cfg, emailMgr, "update_installed", map[string]string{
 			"app_name":         projectName,
-			"app_url":          cfg.Server.BaseURL,
+			"app_url":          cfg.Server.BasePath,
 			"previous_version": update.PreviousVersion,
 			"new_version":      update.NewVersion,
 			"time":             time.Now().Format(time.RFC3339),
@@ -11055,7 +10960,7 @@ func reportManualWindowsUpdate(cfg *config.AppConfig, configDir, logsDir string,
 		defer logMgr.Close()
 	}
 	var emailMgr *email.EmailManager
-	if installed != nil && cfg.Notify.Email.Events.UpdateInstalled || rollback != nil && cfg.Notify.Email.Events.UpdateFailed {
+	if installed != nil && cfg.Notify.Email.Events.Has("update_installed") || rollback != nil && cfg.Notify.Email.Events.Has("update_failed") {
 		emailMgr, _ = configuredEmailManager(cfg, configDir, logMgr)
 	}
 	if installed != nil {
@@ -11090,7 +10995,7 @@ func reportUpdateRollback(rollback *updater.UpdateRollback, cfg *config.AppConfi
 }
 
 func notifyUpdateRollback(rollback *updater.UpdateRollback, cfg *config.AppConfig, emailMgr *email.EmailManager) {
-	if rollback != nil && cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateFailed {
+	if rollback != nil && cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Has("update_failed") {
 		sendOperatorEmail(cfg, emailMgr, "update_failed", updateRollbackEmailVars(rollback))
 	}
 }
@@ -11197,7 +11102,7 @@ func reportStartupUpdateRecoveryFailure(logDir, configDir, dataDir string, cfg *
 			"reason":        reason,
 		})
 	}
-	if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateFailed {
+	if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Has("update_failed") {
 		sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{
 			"version": Version,
 			"stage":   "replace",
@@ -11211,7 +11116,7 @@ func isSSLCertificateUrgentWarningDay(days int) bool {
 }
 
 func sendSSLRenewedNotification(cfg *config.AppConfig, renewed, smtpAvailable bool, vars map[string]string, send func(string, map[string]string) bool) bool {
-	if !renewed || !smtpAvailable || cfg == nil || !cfg.Notify.Email.Events.SSLRenewed || send == nil {
+	if !renewed || !smtpAvailable || cfg == nil || !cfg.Notify.Email.Events.Has("ssl_renewed") || send == nil {
 		return false
 	}
 	return send("ssl_renewed", vars)
@@ -11593,7 +11498,7 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, 
 		var updateErr error
 		rollbackAuditAttempted := false
 		if windowsServiceUpdate {
-			updateErr = updater.DoUpdateWithServiceReporting(ctx, release, dataDir, Version, manager.Stop, manager.Start, func(rollback updater.UpdateRollback) error {
+			updateErr = updater.DoUpdateWithServiceReporting(ctx, release, dataDir, Version, manager.StopSystemService, manager.StartSystemService, func(rollback updater.UpdateRollback) error {
 				rollbackAuditAttempted = true
 				return reportWindowsUpdateRollbackAudit(logsDir, cfg, rollback)
 			}, cfg.Cache.Dir)
@@ -11628,12 +11533,12 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, 
 		restart := updater.RestartServer
 		managedService := svc.IsRunningAsService() || svc.IsInstalled()
 		if managedService {
-			restart = manager.Restart
+			restart = manager.RestartSystemService
 		}
 		restartErr := restart()
 		userManagedService := runtime.GOOS != "windows" && managedService && svc.IsUserServiceManager()
 		if userManagedService {
-			if err := updater.SuperviseManualUpdate(dataDir, latestVersion, manager.Stop, manager.Start); err != nil {
+			if err := updater.SuperviseManualUpdate(dataDir, latestVersion, manager.StopSystemService, manager.StartSystemService); err != nil {
 				fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_failed", "error", err.Error()))
 				os.Exit(exGeneral)
 			}
@@ -11680,7 +11585,7 @@ func persistUpdateBranch(configDir string, cfg *config.AppConfig, branch string)
 }
 
 func notifyManualWindowsUpdateRollback(cfg *config.AppConfig, configDir, logsDir string, rollback *updater.UpdateRollback) {
-	if cfg == nil || rollback == nil || !cfg.Notify.Email.Events.UpdateFailed {
+	if cfg == nil || rollback == nil || !cfg.Notify.Email.Events.Has("update_failed") {
 		return
 	}
 	logMgr, err := applog.NewManager(logsDir, buildLogConfig(cfg))
@@ -12043,7 +11948,8 @@ func handleTorVanityCommand(args []string, pidFile, port string) {
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_links_broken"))
 		fmt.Print(i18n.TranslateFormat(activeOutputLanguage, "cli.confirm_typed", "phrase", "yes"))
 		var confirm string
-		fmt.Scanln(&confirm) //nolint:errcheck
+		//nolint:errcheck
+		fmt.Scanln(&confirm)
 		if confirm != "yes" {
 			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.operation_cancelled"))
 			return
@@ -12148,7 +12054,8 @@ func handleTorCommand(args []string, torDirs torDirectoryPaths, logDir, pidFile 
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_links_broken"))
 		fmt.Print(i18n.TranslateFormat(activeOutputLanguage, "cli.confirm_typed", "phrase", "yes"))
 		var confirm string
-		fmt.Scanln(&confirm) //nolint:errcheck
+		//nolint:errcheck
+		fmt.Scanln(&confirm)
 		if confirm != "yes" {
 			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.operation_cancelled"))
 			return

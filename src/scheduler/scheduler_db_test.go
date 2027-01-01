@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +99,97 @@ func TestRunTaskPanicIsRecordedAndDoesNotPreventLaterTask(t *testing.T) {
 	}
 }
 
+func TestRunTaskCallbackPanicsAreIsolatedAndDoNotChangeTaskResult(t *testing.T) {
+	s := newDBScheduler(t)
+	failureErr := errors.New("original task failure")
+	failureCallbackReached := false
+	s.OnFailure = func(_ *Task, got error) {
+		failureCallbackReached = true
+		if got != failureErr {
+			t.Errorf("scheduler failure callback error = %v, want original %v", got, failureErr)
+		}
+	}
+	failing := &Task{
+		ID: "callback_failure", Name: "Callback Failure", Schedule: "@daily", Enabled: true,
+		Fn: func(context.Context) error { return failureErr },
+		OnFailure: func(error) {
+			panic("task failure callback panic")
+		},
+	}
+	if err := s.AddTask(failing); err != nil {
+		t.Fatalf("AddTask(failing): %v", err)
+	}
+	s.runTask(failing)
+	if !failureCallbackReached {
+		t.Fatal("scheduler failure callback was suppressed by task callback panic")
+	}
+	var status, lastError string
+	var failures int
+	if err := s.db.QueryRow(`SELECT last_status, last_error, fail_count FROM scheduler_tasks WHERE id = ?`, failing.ID).Scan(&status, &lastError, &failures); err != nil {
+		t.Fatalf("read failed task state: %v", err)
+	}
+	if status != string(TaskStatusFailed) || lastError != failureErr.Error() || failures != 1 {
+		t.Fatalf("failed task state = (%q, %q, %d), want failed, original error, 1", status, lastError, failures)
+	}
+
+	successCallbackReached := false
+	s.OnSuccess = func(*Task) {
+		successCallbackReached = true
+	}
+	succeeding := &Task{
+		ID: "callback_success", Name: "Callback Success", Schedule: "@daily", Enabled: true,
+		Fn: func(context.Context) error { return nil },
+		OnSuccess: func() {
+			panic("task success callback panic")
+		},
+	}
+	if err := s.AddTask(succeeding); err != nil {
+		t.Fatalf("AddTask(succeeding): %v", err)
+	}
+	s.runTask(succeeding)
+	if !successCallbackReached {
+		t.Fatal("scheduler success callback was suppressed by task callback panic")
+	}
+	if err := s.db.QueryRow(`SELECT last_status FROM scheduler_tasks WHERE id = ?`, succeeding.ID).Scan(&status); err != nil {
+		t.Fatalf("read successful task state: %v", err)
+	}
+	if status != string(TaskStatusSuccess) {
+		t.Fatalf("successful task status = %q, want success", status)
+	}
+}
+
+func TestDatasetFailureSeverityEscalatesAfterTwoConsecutiveFailures(t *testing.T) {
+	s := newDBScheduler(t)
+	for _, taskID := range []string{"geoip_update", "blocklist_update", "cve_update"} {
+		t.Run(taskID, func(t *testing.T) {
+			if got := s.taskFailureSeverity(taskID, true); got != "WARN" {
+				t.Fatalf("first exhausted failure severity = %q, want WARN", got)
+			}
+			s.appendHistory(taskID, time.Now().Add(-2*time.Second), TaskStatusFailed, "first failure", 1)
+			if got := s.taskFailureSeverity(taskID, true); got != "WARN" {
+				t.Fatalf("second exhausted failure severity = %q, want WARN", got)
+			}
+			s.appendHistory(taskID, time.Now().Add(-time.Second), TaskStatusFailed, "second failure", 1)
+			if got := s.taskFailureSeverity(taskID, true); got != "ERROR" {
+				t.Fatalf("third exhausted failure severity = %q, want ERROR", got)
+			}
+			if got := s.taskFailureSeverity(taskID, false); got != "WARN" {
+				t.Fatalf("non-exhausted failure severity after two failures = %q, want WARN", got)
+			}
+			s.appendHistory(taskID, time.Now(), TaskStatusSuccess, "", 1)
+			if got := s.taskFailureSeverity(taskID, true); got != "WARN" {
+				t.Fatalf("failure after success severity = %q, want WARN", got)
+			}
+			if got := s.taskFailureSeverity(taskID, false); got != "WARN" {
+				t.Fatalf("non-exhausted failure severity = %q, want WARN", got)
+			}
+		})
+	}
+	if got := s.taskFailureSeverity("backup_daily", true); got != "ERROR" {
+		t.Fatalf("non-dataset exhausted failure severity = %q, want ERROR", got)
+	}
+}
+
 func TestRunTaskLockPreventsConcurrentRuns(t *testing.T) {
 	first := newDBScheduler(t)
 	second, err := NewScheduler(first.db, SchedulerRunConfig{Timezone: "UTC"})
@@ -129,6 +221,21 @@ func TestRunTaskLockPreventsConcurrentRuns(t *testing.T) {
 		t.Fatal("first task did not start")
 	}
 	second.runTask(task)
+	var skipped int
+	if err := first.db.QueryRow(`SELECT COUNT(*) FROM scheduler_history WHERE task_id = ? AND status = 'skipped'`, task.ID).Scan(&skipped); err != nil {
+		t.Fatalf("read skipped overlap history: %v", err)
+	}
+	if skipped != 1 {
+		t.Fatalf("overlap skipped history count = %d, want 1", skipped)
+	}
+	var activeStatus string
+	var activeLock sql.NullString
+	if err := first.db.QueryRow(`SELECT last_status, locked_by FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&activeStatus, &activeLock); err != nil {
+		t.Fatalf("read active task state after overlap: %v", err)
+	}
+	if activeStatus != string(TaskStatusRunning) || !activeLock.Valid {
+		t.Fatalf("active task state after overlap = (%q, %v), want running with held lock", activeStatus, activeLock)
+	}
 	close(release)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -143,6 +250,61 @@ func TestRunTaskLockPreventsConcurrentRuns(t *testing.T) {
 	}
 	if got := len(runs); got != 1 {
 		t.Fatalf("task ran %d times while lock was held, want 1", got)
+	}
+}
+
+func TestStopGraceExpiryKeepsTaskInterruptedAfterLateResult(t *testing.T) {
+	s := newDBScheduler(t)
+	s.taskGracePeriod = 20 * time.Millisecond
+	started := make(chan struct{})
+	release := make(chan struct{})
+	returned := make(chan struct{})
+	task := &Task{
+		ID: "late-result", Name: "Late result", Schedule: "@every 1h", Enabled: true,
+		Fn: func(context.Context) error {
+			close(started)
+			<-release
+			close(returned)
+			return nil
+		},
+	}
+	if err := s.AddTask(task); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := s.RunNow(task.ID); err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("task did not start")
+	}
+	s.Stop()
+
+	var status string
+	var failures int
+	if err := s.database().QueryRow(`SELECT last_status, fail_count FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&status, &failures); err != nil {
+		t.Fatalf("read interrupted task state: %v", err)
+	}
+	if status != string(TaskStatusInterrupted) || failures != 0 {
+		t.Fatalf("task state after grace expiry = (%q, %d), want interrupted, 0", status, failures)
+	}
+
+	close(release)
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("late task function did not return")
+	}
+	time.Sleep(10 * time.Millisecond)
+	if err := s.database().QueryRow(`SELECT last_status, fail_count FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&status, &failures); err != nil {
+		t.Fatalf("read task state after late result: %v", err)
+	}
+	if status != string(TaskStatusInterrupted) || failures != 0 {
+		t.Fatalf("late task result overwrote interrupted state: (%q, %d)", status, failures)
 	}
 }
 

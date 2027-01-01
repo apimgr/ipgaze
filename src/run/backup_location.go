@@ -22,11 +22,11 @@ type backupLocationState struct {
 }
 
 type backupLocations struct {
-	Primary       string
-	Fallback      string
-	StatePath     string
+	Primary        string
+	Fallback       string
+	StatePath      string
 	PersistPrimary bool
-	state         backupLocationState
+	state          backupLocationState
 }
 
 func loadBackupLocations(primary, dataDir, statePath string, persistPrimary bool) (*backupLocations, error) {

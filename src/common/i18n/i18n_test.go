@@ -134,7 +134,8 @@ func TestParseLocale(t *testing.T) {
 		{"en-US", "en"},
 		{"zh-CN", "zh"},
 		{"fr-FR", "fr"},
-		{"XX", "en"}, // unsupported → fallback
+		// unsupported → fallback
+		{"XX", "en"},
 		{"", "en"},
 	}
 	for _, tt := range tests {

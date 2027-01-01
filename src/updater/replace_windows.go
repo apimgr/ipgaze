@@ -6,6 +6,7 @@ package updater
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,9 +49,21 @@ func replaceBinaryWithService(currentPath, newBinaryPath string, windowsService 
 		return fmt.Errorf("failed to move new binary: %w", err)
 	}
 
-	oldPathPtr, _ := windows.UTF16PtrFromString(oldPath)
-	windows.MoveFileEx(oldPathPtr, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
+	if err := scheduleDeleteOnReboot(oldPath, windows.MoveFileEx); err != nil {
+		log.Printf("WARN updater: could not schedule prior binary deletion: %v", err)
+	}
 
+	return nil
+}
+
+func scheduleDeleteOnReboot(path string, moveFileEx func(*uint16, *uint16, uint32) error) error {
+	pathPointer, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return fmt.Errorf("encode prior binary path: %w", err)
+	}
+	if err := moveFileEx(pathPointer, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT); err != nil {
+		return fmt.Errorf("schedule prior binary deletion: %w", err)
+	}
 	return nil
 }
 

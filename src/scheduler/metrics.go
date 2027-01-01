@@ -23,3 +23,9 @@ func RecordTaskEnd(taskName string, duration time.Duration, err error) {
 	}
 	smetrics.SchedulerTasksTotal.WithLabelValues(taskName, status).Inc()
 }
+
+// RecordTaskInterrupted clears the running gauge without counting a shutdown
+// interruption as a completed success or failure.
+func RecordTaskInterrupted(taskName string) {
+	smetrics.SchedulerTasksRunning.WithLabelValues(taskName).Dec()
+}

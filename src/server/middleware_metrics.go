@@ -46,6 +46,10 @@ type metricsResponseWriter struct {
 	wroteHeader  bool
 }
 
+func (mw *metricsResponseWriter) Unwrap() http.ResponseWriter {
+	return mw.ResponseWriter
+}
+
 type metricsRequestBody struct {
 	io.ReadCloser
 	bytesRead int64

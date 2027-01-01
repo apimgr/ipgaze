@@ -40,6 +40,10 @@ type maintenanceState struct {
 	exhausted   bool
 	lastAttempt time.Time
 	nextAttempt time.Time
+	episodeID   string
+	episodeDisk bool
+	durable     bool
+	entering    bool
 	monitor     sync.Once
 }
 
@@ -125,7 +129,11 @@ func (s *Server) EnterMaintenance(code, reason, guidance string) {
 	s.maintenance.code = code
 	s.maintenance.reason = reason
 	s.maintenance.guidance = guidance
-	if !s.maintenance.active.Load() {
+	starting := !s.maintenance.active.Load() && !s.maintenance.entering
+	if starting {
+		s.maintenance.entering = true
+		s.maintenance.episodeID = ""
+		s.maintenance.durable = false
 		s.maintenance.since = time.Now().UTC()
 		s.maintenance.attempts = 0
 		s.maintenance.exhausted = false
@@ -134,14 +142,28 @@ func (s *Server) EnterMaintenance(code, reason, guidance string) {
 	}
 	s.maintenance.mu.Unlock()
 
-	if s.maintenance.active.Swap(true) {
+	if !starting {
 		return
+	}
+	if err := s.openMaintenanceEpisode(code, s.maintenanceSince()); err != nil {
+		log.Printf("maintenance: could not persist open episode: %v", err)
+		s.maintenance.mu.Lock()
+		s.maintenance.durable = false
+		s.maintenance.entering = false
+		s.maintenance.active.Store(true)
+		s.maintenance.mu.Unlock()
+	} else {
+		s.maintenance.mu.Lock()
+		s.maintenance.durable = true
+		s.maintenance.entering = false
+		s.maintenance.active.Store(true)
+		s.maintenance.mu.Unlock()
 	}
 	if s.logManager != nil {
 		s.logManager.WriteError("error", "entering maintenance mode: "+sanitizeLogValue(reason)+
 			" - "+sanitizeLogValue(guidance))
 	}
-	if s.config == nil || s.config.Server.Maintenance.Notify.OnEnter {
+	if s.config == nil || s.config.Notify.Email.Events.Has("maintenance_entered") {
 		s.notifyMaintenanceTemplate("maintenance_entered", map[string]string{
 			"reason": code,
 			"since":  i18n.FormatTimeInZone(s.maintenanceSince(), operatorEmailLanguage(s.config), i18n.ServerTimeZone()),
@@ -154,12 +176,27 @@ func (s *Server) EnterMaintenance(code, reason, guidance string) {
 // ExitMaintenance returns the server to normal operation once the critical
 // condition has cleared.
 func (s *Server) ExitMaintenance() {
-	if !s.maintenance.active.Swap(false) {
+	if !s.maintenance.active.Load() {
 		return
 	}
 	s.maintenance.mu.Lock()
 	code := s.maintenance.code
 	duration := time.Since(s.maintenance.since).Round(time.Second).String()
+	episodeDisk := s.maintenance.episodeDisk
+	durable := s.maintenance.durable
+	episodeID := s.maintenance.episodeID
+	s.maintenance.mu.Unlock()
+	if durable && !s.completeMaintenanceEpisode(episodeID, episodeDisk, code) {
+		return
+	}
+	if !durable && s.DataDir != "" {
+		log.Printf("maintenance: refusing recovery because the episode state is not durable")
+		return
+	}
+	if !s.maintenance.active.CompareAndSwap(true, false) {
+		return
+	}
+	s.maintenance.mu.Lock()
 	s.maintenance.code = ""
 	s.maintenance.reason = ""
 	s.maintenance.guidance = ""
@@ -168,19 +205,14 @@ func (s *Server) ExitMaintenance() {
 	s.maintenance.exhausted = false
 	s.maintenance.lastAttempt = time.Time{}
 	s.maintenance.nextAttempt = time.Time{}
+	s.maintenance.episodeID = ""
+	s.maintenance.episodeDisk = false
+	s.maintenance.durable = false
+	s.maintenance.entering = false
 	s.maintenance.mu.Unlock()
 
 	if s.logManager != nil {
 		s.logManager.WriteServer("info", "issue resolved, exiting maintenance mode: "+sanitizeLogValue(code)+" after "+duration)
-		s.logManager.WriteAuditEvent("server.maintenance_exited", "server.maintenance_exited", "server", "info", "success", "", map[string]any{
-			"reason":   code,
-			"duration": duration,
-		})
-	}
-	if s.hasMaintenanceExhaustionMarker() {
-		s.notifyMaintenanceRecovered(true)
-	} else {
-		s.sendMaintenanceRecoveredEmail("self_healing")
 	}
 }
 
@@ -189,6 +221,9 @@ func (s *Server) ExitMaintenance() {
 // for the life of the process and is idle while the server is healthy.
 func (s *Server) StartMaintenanceMonitor() {
 	s.maintenance.monitor.Do(func() {
+		if err := s.resumeMaintenanceEpisode(); err != nil {
+			log.Printf("maintenance: could not resume durable episode: %v", err)
+		}
 		go s.maintenanceMonitorLoop()
 	})
 }
@@ -222,11 +257,7 @@ func (s *Server) probeAndUpdateMaintenance() {
 		}
 		return
 	}
-	wasActive := s.MaintenanceActive()
 	s.ExitMaintenance()
-	if !wasActive {
-		s.notifyMaintenanceRecovered(false)
-	}
 }
 
 func (s *Server) recordMaintenanceFailure() {
@@ -250,7 +281,7 @@ func (s *Server) recordMaintenanceFailure() {
 	newlyExhausted := s.maintenance.exhausted
 	exhaustionReason := s.maintenance.code
 	attempts := s.maintenance.attempts
-	maintenanceSince := s.maintenance.since
+	since := s.maintenance.since
 	s.maintenance.mu.Unlock()
 	if !newlyExhausted {
 		return
@@ -258,11 +289,10 @@ func (s *Server) recordMaintenanceFailure() {
 	if s.logManager != nil {
 		s.logManager.WriteAuditEvent("server.self_healing_exhausted", "server.self_healing_exhausted", "server", "error", "failure", "", map[string]any{"reason": exhaustionReason, "attempts": attempts})
 	}
-	s.markMaintenanceExhausted(attempts, maintenanceSince)
 	s.notifyMaintenanceTemplate("self_healing_exhausted", map[string]string{
 		"reason":   exhaustionReason,
 		"attempts": fmt.Sprintf("%d", attempts),
-		"since":    i18n.FormatTimeInZone(maintenanceSince, operatorEmailLanguage(s.config), i18n.ServerTimeZone()),
+		"since":    i18n.FormatTimeInZone(since, operatorEmailLanguage(s.config), i18n.ServerTimeZone()),
 	})
 }
 
@@ -287,11 +317,11 @@ func (s *Server) maintenanceInterval() time.Duration {
 // error so both the log line and the maintenance status carry actionable text.
 func (s *Server) probeCriticalSubsystems() (string, string, string, error) {
 	s.cleanupDiskPressure()
-	if dbstore.SchemaMigrationDegraded() {
+	if dbstore.SchemaUpdateDegraded() {
 		return maintenanceCodeDatabase,
-			"database schema migration failed",
-			"Review the database migration error in the server logs and restart after resolving it.",
-			errors.New("database schema migration failed")
+			"database schema update failed",
+			"Review the database schema error in the server logs and restart after resolving it.",
+			errors.New("database schema update failed")
 	}
 	db := s.database()
 	var databaseErr error
@@ -411,7 +441,7 @@ func (s *Server) probeDataDirWritable() error {
 
 // MaintenanceMiddleware rejects writes while maintenance mode is active. When
 // the required database is unavailable, it also blocks non-health reads so no
-// handler can reach an absent or incompletely migrated schema.
+// handler can reach an absent or incomplete schema.
 func (s *Server) MaintenanceMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		database := s.database()

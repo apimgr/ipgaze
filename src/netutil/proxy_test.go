@@ -23,10 +23,10 @@ func TestBuildAbsoluteURLWithTrustUsesResolvedOrigin(t *testing.T) {
 	t.Setenv("DOMAIN", "example.com")
 	cfg := config.DefaultConfig()
 	cfg.Server.Port = "8080"
-	cfg.Server.BaseURL = "/mounted"
+	cfg.Server.BasePath = "/mounted"
 	trust := NewTrustResolver(config.TrustedProxiesConfig{}, "")
 	trust.SetURLConfig(cfg)
-	trust.SetBaseURLPath(cfg.Server.BaseURL)
+	trust.SetBaseURLPath(cfg.Server.BasePath)
 	request := httptest.NewRequest(http.MethodGet, "http://example.com:8080/", nil)
 	got, ok := BuildAbsoluteURLWithTrust(request, trust, "/api")
 	if !ok || got != "http://example.com:8080/mounted/api" {

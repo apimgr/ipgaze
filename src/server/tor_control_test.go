@@ -24,6 +24,7 @@ type stubTorController struct {
 	vanityBusy   bool
 	vanityStops  int
 	vanityActive bool
+	applyErr     error
 }
 
 func (s *stubTorController) IsAvailable() bool { return true }
@@ -64,6 +65,9 @@ func (s *stubTorController) VanitySearchStatus() tor.VanityStatus {
 }
 func (s *stubTorController) ApplyVanityAddress(address string) (string, error) {
 	s.applied = address
+	if s.applyErr != nil {
+		return "", s.applyErr
+	}
 	return "applied.onion", nil
 }
 func (s *stubTorController) ImportKeys(srcDir string) (string, error) {
@@ -370,6 +374,32 @@ func TestTorVanityStopHandler(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"stopped": false`) {
 		t.Fatalf("idle vanity stop body = %s, want stopped=false", rec.Body.String())
+	}
+}
+
+func TestTorVanityApplyUnknownCandidateIsValidationFailure(t *testing.T) {
+	stub := &stubTorController{applyErr: fmt.Errorf("no vanity candidate matches %q", "missing")}
+	router := newTorControlTestRouter(stub)
+	request := torControlRequestFor(http.MethodPost, "/server/tor/vanity/apply", "127.0.0.1:5555", `{"address":"missing","confirm":true}`)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, request)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown candidate returned %d, want 422: %s", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		Error   string `json:"error"`
+		Details struct {
+			Field string `json:"field"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode unknown-candidate response: %v", err)
+	}
+	if response.Error != "VALIDATION_FAILED" {
+		t.Errorf("unknown-candidate error = %q, want VALIDATION_FAILED", response.Error)
+	}
+	if response.Details.Field != "address" {
+		t.Errorf("unknown-candidate field = %q, want address", response.Details.Field)
 	}
 }
 

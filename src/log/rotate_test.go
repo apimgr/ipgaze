@@ -44,11 +44,14 @@ func TestParseKeep(t *testing.T) {
 		{"", "none", 0, 0},
 		{"none", "none", 0, 0},
 		{"forever", "forever", 0, 0},
+		{"always", "none", 0, 0},
 		{"5", "count", 5, 0},
 		{"0", "none", 0, 0},
 		{"7d", "age", 0, 7 * 24 * time.Hour},
 		{"2w", "age", 0, 14 * 24 * time.Hour},
-		{"3m", "age", 0, 90 * 24 * time.Hour},
+		{"3m", "age", 0, 3 * time.Minute},
+		{"6mo", "age", 0, 180 * 24 * time.Hour},
+		{"1y", "age", 0, 365 * 24 * time.Hour},
 		{"bogus", "none", 0, 0},
 	}
 	for _, tt := range tests {
@@ -73,6 +76,29 @@ func TestPeriodKey(t *testing.T) {
 	}
 }
 
+func TestArchiveNameUsesUTCDateAndCollisionSuffix(t *testing.T) {
+	dir := t.TempDir()
+	local := time.Date(2026, 1, 3, 1, 0, 0, 0, time.FixedZone("test", 2*60*60))
+	got, err := archiveName("access.log", local, dir)
+	if err != nil || got != "access.log.2026-01-02" {
+		t.Fatalf("archiveName = %q, %v; want UTC date suffix", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "access.log.2026-01-02.gz"), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = archiveName("access.log", local, dir)
+	if err != nil || got != "access.log.2026-01-02.1" {
+		t.Fatalf("archiveName with compressed collision = %q, %v; want .1 suffix", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "access.log.2026-01-02.1"), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = archiveName("access.log", local, dir)
+	if err != nil || got != "access.log.2026-01-02.2" {
+		t.Fatalf("archiveName with same-day collision = %q, %v; want .2 suffix", got, err)
+	}
+}
+
 // newTestWriter opens a writer directly so a test can drive rotation without
 // standing up a whole Manager.
 func newTestWriter(t *testing.T, dir, name, rotate, keep string, compress bool) *writer {
@@ -94,14 +120,14 @@ func newTestWriter(t *testing.T, dir, name, rotate, keep string, compress bool) 
 func archiveCount(t *testing.T, dir, base string) int {
 	t.Helper()
 	prefix, suffix := archivePrefixSuffix(base)
-	entries, err := os.ReadDir(dir)
+	entries, err := os.ReadDir(filepath.Join(dir, "old"))
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
 	n := 0
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasPrefix(name, prefix) && (strings.HasSuffix(name, suffix) || strings.HasSuffix(name, suffix+".gz")) {
+		if strings.HasPrefix(name, prefix) && isArchiveName(base, name) && (strings.HasSuffix(name, suffix) || strings.HasSuffix(name, suffix+".gz")) {
 			n++
 		}
 	}
@@ -226,7 +252,7 @@ func TestWriterCompressesArchive(t *testing.T) {
 	w.mu.Unlock()
 	w.write("next")
 
-	entries, err := os.ReadDir(dir)
+	entries, err := os.ReadDir(filepath.Join(dir, "old"))
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
@@ -238,6 +264,35 @@ func TestWriterCompressesArchive(t *testing.T) {
 	}
 	if !found {
 		t.Error("expected a gzipped archive")
+	}
+}
+
+func TestWriterRejectsSymlinkArchiveDirectory(t *testing.T) {
+	dir := t.TempDir()
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(dir, "old")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	w := newTestWriter(t, dir, "symlink.log", "daily", "forever", false)
+	t.Cleanup(func() {
+		if w.file != nil {
+			if err := w.file.Close(); err != nil {
+				t.Errorf("close writer: %v", err)
+			}
+		}
+	})
+	w.write("entry")
+	w.mu.Lock()
+	w.opened = w.opened.Add(-24 * time.Hour)
+	w.mu.Unlock()
+	if err := w.rotateIfDue(time.Now()); err == nil {
+		t.Fatal("rotation accepted a symlink archive directory")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "symlink.log")); err != nil {
+		t.Fatalf("active log disappeared after rejected rotation: %v", err)
+	}
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Fatalf("symlink target received archive files: entries=%v err=%v", entries, err)
 	}
 }
 

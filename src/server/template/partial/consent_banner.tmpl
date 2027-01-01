@@ -39,16 +39,16 @@
 
 {{define "consent_dialog"}}
 <dialog id="cookie-preferences-modal" aria-labelledby="cookie-preferences-title" class="modal">
-  <div class="dialog-header">
+  <div class="modal-header">
     <h2 id="cookie-preferences-title">{{.ConsentPreferencesText}}</h2>
     <form method="dialog"><button type="submit" class="btn btn-ghost" aria-label="{{t .Lang "common.close"}}">&times;</button></form>
   </div>
-  <div class="dialog-body stack">
+  <div class="modal-body stack">
     <div><strong>{{t .Lang "privacy.essential_cookies"}}</strong><p>{{t .Lang "cookie_consent.essential_description"}}</p></div>
     <div><strong>{{t .Lang "privacy.preference_cookies"}}</strong><p>{{t .Lang "cookie_consent.preference_description"}}</p></div>
     {{if .Tracking.Type}}<div><strong>{{t .Lang "privacy.analytics_cookies"}}</strong><p>{{t .Lang "cookie_consent.analytics_description"}}</p></div>{{end}}
   </div>
-  <div class="dialog-actions">
+  <div class="modal-actions">
     <form method="post" action="{{path "/server/consent"}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="choice" value="decline"><button type="submit" class="btn btn-secondary" data-loading-text="{{t .Lang "common.loading"}}" data-action="consent-decline">{{t .Lang "cookie_consent.decline"}}</button></form>
     <form method="post" action="{{path "/server/consent"}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="choice" value="accept"><button type="submit" class="btn btn-primary" data-loading-text="{{t .Lang "common.loading"}}" data-action="consent-accept">{{t .Lang "cookie_consent.accept"}}</button></form>
   </div>

@@ -1,4 +1,4 @@
-//go:build gui && (linux || darwin || windows)
+//go:build linux || darwin || windows
 
 package gui
 
@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/client/api"
+	"github.com/apimgr/ipgaze/src/client/updater"
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/gogpu/ui/core/button"
 	"github.com/gogpu/ui/event"
 	"github.com/gogpu/ui/widget"
@@ -21,9 +23,9 @@ func (fn portCheckerFunc) CheckPort(ctx context.Context, port uint64) (*api.Port
 	return fn(ctx, port)
 }
 
-func TestGUIViewInventoryIncludesLookupAndPortCheckInHelpOrder(t *testing.T) {
+func TestGUIViewInventoryIncludesEveryInteractiveClientFeatureInHelpOrder(t *testing.T) {
 	got := ViewInventory()
-	want := []string{"lookup", "port-check"}
+	want := []string{"lookup", "port-check", "owner-tokens", "update-check", "update-install"}
 	if len(got) != len(want) {
 		t.Fatalf("view inventory = %v, want %v", got, want)
 	}
@@ -31,6 +33,43 @@ func TestGUIViewInventoryIncludesLookupAndPortCheckInHelpOrder(t *testing.T) {
 		if got[index] != want[index] {
 			t.Errorf("view inventory[%d] = %q, want %q", index, got[index], want[index])
 		}
+	}
+}
+
+func TestUpdateCheckMessageCoversAvailableCurrentOldAndErrorStates(t *testing.T) {
+	tests := []struct {
+		name   string
+		result *updater.CheckResult
+		err    error
+		want   string
+	}{
+		{
+			name:   "update available",
+			result: &updater.CheckResult{Current: "1.0.0", Available: "1.1.0"},
+			want:   i18n.TranslateFormat("en", "client.update_available", "current", "1.0.0", "available", "1.1.0"),
+		},
+		{
+			name:   "current version below minimum",
+			result: &updater.CheckResult{Current: "1.0.0", BelowMin: true, MinVersion: "1.1.0"},
+			want:   i18n.TranslateFormat("en", "client.err_cli_too_old", "version", "1.1.0", "binary", "ipgaze-cli"),
+		},
+		{
+			name:   "already current",
+			result: &updater.CheckResult{Current: "1.1.0"},
+			want:   i18n.Translate("en", "client.update_up_to_date"),
+		},
+		{
+			name: "request error",
+			err:  errors.New("network unavailable"),
+			want: guiErrorMessage(errors.New("network unavailable")),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := updateCheckMessage("en", "ipgaze-cli", test.result, test.err); got != test.want {
+				t.Errorf("updateCheckMessage() = %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 

@@ -93,16 +93,16 @@ func TestMarshalAllowListsAndSanitizesPublicFields(t *testing.T) {
 
 func TestMarshalKeepsExplicitDebugFieldsAndAuthorizedOwnerToken(t *testing.T) {
 	encoded, err := Marshal(map[string]any{
-		"_debug":      map[string]any{"http_status": 400},
-		"token":       "must-be-redacted",
-		"owner_token": "one-time-authorized-value",
+		"_debug":       map[string]any{"http_status": 400},
+		"token":        "must-be-redacted",
+		"owner_token":  "one-time-authorized-value",
 		"linked_token": "one-time-linked-value",
-		"form_token":  "one-time-form-value",
+		"form_token":   "one-time-form-value",
 		"review_token": "one-time-review-value",
-		"accessToken": "must-also-be-redacted",
-		"token_hash":  "must-not-be-public",
-		"site_key":    "public-captcha-site-key",
-		"path":        "/var/lib/ipgaze/server.yml",
+		"accessToken":  "must-also-be-redacted",
+		"token_hash":   "must-not-be-public",
+		"site_key":     "public-captcha-site-key",
+		"path":         "/var/lib/ipgaze/server.yml",
 	}, true)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestMarshalPreservesOpenAPIPathsWithSensitiveSegments(t *testing.T) {
 			"/api/v1/server/preferences/tokens/{id}": map[string]any{
 				"get": map[string]any{
 					"operationId": "v1TokenGet",
-					"extensions": map[string]any{"api_token": "credential-value"},
+					"extensions":  map[string]any{"api_token": "credential-value"},
 				},
 			},
 		},
@@ -181,9 +181,9 @@ func TestMarshalPreservesOpenAPIPathsWithSensitiveSegments(t *testing.T) {
 
 func TestMarshalStringLimitsUseCharactersExceptStackBytes(t *testing.T) {
 	encoded, err := Marshal(map[string]any{
-		"message": strings.Repeat("é", 201),
+		"message":  strings.Repeat("é", 201),
 		"link_url": "https://example.test/" + strings.Repeat("é", 250),
-		"stack": strings.Repeat("é", 1100),
+		"stack":    strings.Repeat("é", 1100),
 	}, false)
 	if err != nil {
 		t.Fatal(err)

@@ -102,13 +102,14 @@ func isPrivateIPLiteral(host string) bool {
 }
 
 func smtpTLSConfig(host string) *tls.Config {
-	config := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	if isPrivateIPLiteral(host) {
 		// Private literal relays commonly use certificates without IP SANs.
 		// This exception is keyed only by the configured literal, never DNS.
-		config.InsecureSkipVerify = true //nolint:gosec
+		//nolint:gosec
+		tlsConfig.InsecureSkipVerify = true
 	}
-	return config
+	return tlsConfig
 }
 
 func normalizedTLSMode(mode string) string {

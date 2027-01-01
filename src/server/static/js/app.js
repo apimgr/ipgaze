@@ -1,6 +1,6 @@
 /**
  * ipgaze — client-side enhancements
- * Per AI.md PART 16: ONE file, no frameworks, no bundlers, CSS-first.
+ * Per AI.md PART 16: global enhancements only, no frameworks, no bundlers.
  * All handlers bound via data-action delegation — inline onclick is blocked by CSP.
  */
 
@@ -23,58 +23,12 @@ async function fetchWithTimeout(input, init) {
   const timeout = window.setTimeout(function() { controller.abort(); }, 30000);
   try {
     const response = await fetch(input, { ...init, signal: controller.signal });
-    observeBuildResponse(response);
+    document.dispatchEvent(new CustomEvent('app:fetch-response', { detail: response }));
     await response.clone().arrayBuffer();
     return response;
   } finally {
     window.clearTimeout(timeout);
   }
-}
-
-const APP_BUILD_STAMP = (function() {
-  const script = document.currentScript;
-  return script ? new URL(script.src, window.location.href).searchParams.get('v') || '' : '';
-})();
-let buildReloadRequested = false;
-
-function showBuildUpdateNotification() {
-  const dock = document.getElementById('banner-dock');
-  if (!dock || dock.querySelector('[data-update-banner]')) { return; }
-  const banner = document.createElement('div');
-  banner.className = 'site-banner site-banner-info';
-  banner.setAttribute('data-update-banner', '');
-  const label = document.createElement('span');
-  label.className = 'site-banner-text';
-  label.textContent = dock.dataset.updateAvailable;
-  const reloadButton = document.createElement('button');
-  reloadButton.type = 'button';
-  reloadButton.className = 'btn btn-primary btn-sm';
-  reloadButton.textContent = dock.dataset.updateNow;
-  reloadButton.addEventListener('click', function() {
-    window.sessionStorage.setItem(BOOT_RECOVERY_KEY, '1');
-    reloadOnce();
-  });
-  banner.append(label, reloadButton);
-  dock.appendChild(banner);
-}
-
-function observeBuildResponse(response) {
-  const build = response.headers.get('X-Build');
-  if (!build || !APP_BUILD_STAMP || build === APP_BUILD_STAMP || buildReloadRequested) { return; }
-  buildReloadRequested = true;
-  window.setTimeout(function() {
-    const dirtyForm = document.querySelector('form[data-build-dirty="true"]');
-    if (dirtyForm) {
-      showBuildUpdateNotification();
-      return;
-    }
-    if (window.sessionStorage.getItem(BOOT_RECOVERY_KEY)) {
-      showBootRecoveryError();
-      return;
-    }
-    window.sessionStorage.setItem(BOOT_RECOVERY_KEY, '1');
-    reloadOnce();
-  }, 0);
 }
 
 function markBuildDirty(event) {
@@ -136,6 +90,32 @@ async function recoverBoot() {
     window.location.reload();
   } catch (err) {
     showBootRecoveryError();
+  }
+}
+
+async function removeServiceWorkers() {
+  try {
+    const basePath = document.documentElement.dataset.baseurlPath || '';
+    const scope = !basePath || basePath === '/' ? '/' : basePath + '/';
+    const scopeURL = new URL(scope, window.location.origin).href;
+    if ('serviceWorker' in navigator) {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(registrations.filter(function(registration) {
+        return registration.scope === scopeURL;
+      }).map(function(registration) {
+        return registration.unregister();
+      }));
+    }
+    if ('caches' in window) {
+      const names = await caches.keys();
+      await Promise.all(names.filter(function(name) {
+        return name.startsWith('ipgaze-');
+      }).map(function(name) {
+        return caches.delete(name);
+      }));
+    }
+  } catch (error) {
+    return;
   }
 }
 
@@ -516,50 +496,44 @@ function initSiteBannerDismiss() {
   });
 }
 
-// ============================================================================
-// Offline indicator
-// ============================================================================
+function initHealthRefresh() {
+  const indicator = document.getElementById('healthz-auto-refresh');
+  const countdown = document.getElementById('countdown');
+  const button = document.getElementById('healthz-refresh-toggle');
+  if (!indicator || !countdown || !button) { return; }
 
-function showOfflineIndicator() {
-  const el = document.querySelector('[data-js-offline-indicator]');
-  if (!el) { return; }
-  el.textContent = '⚠️ ' + i18nStr('i18nOfflineIndicator');
-  el.hidden = false;
-}
+  const parts = (indicator.dataset.autoRefreshTemplate || '').split('{seconds}');
+  if (parts.length !== 2) { return; }
 
-function hideOfflineIndicator() {
-  const el = document.querySelector('[data-js-offline-indicator]');
-  if (!el) { return; }
-  el.hidden = true;
-  el.textContent = '';
-}
+  let seconds = Number.parseInt(indicator.dataset.autoRefreshSeconds, 10);
+  if (!Number.isInteger(seconds) || seconds < 1) { seconds = 30; }
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let paused = reducedMotion;
+  function render() {
+    countdown.textContent = String(seconds);
+    button.textContent = paused ? button.dataset.resumeLabel : button.dataset.pauseLabel;
+    button.setAttribute('aria-pressed', String(paused));
+  }
 
-window.addEventListener('offline', showOfflineIndicator);
-window.addEventListener('online', hideOfflineIndicator);
-if (navigator.onLine === false) { showOfflineIndicator(); }
-
-// ============================================================================
-// PWA: beforeinstallprompt capture for custom install button
-// ============================================================================
-
-var deferredInstallPrompt = null;
-var installAction = document.querySelector('[data-install-action]');
-if (installAction) {
-  window.addEventListener('beforeinstallprompt', function(event) {
-    event.preventDefault();
-    deferredInstallPrompt = event;
-    installAction.hidden = false;
+  button.addEventListener('click', function() {
+    paused = !paused;
+    render();
   });
-  window.addEventListener('appinstalled', function() {
-    deferredInstallPrompt = null;
-    installAction.hidden = true;
-  });
-  installAction.addEventListener('click', function() {
-    if (!deferredInstallPrompt) { return; }
-    deferredInstallPrompt.prompt();
-    deferredInstallPrompt = null;
-    installAction.hidden = true;
-  });
+  render();
+  indicator.hidden = false;
+  indicator.insertBefore(document.createTextNode(parts[0]), countdown);
+  indicator.insertBefore(document.createTextNode(parts[1] + ' '), button);
+
+  const timer = window.setInterval(function() {
+    if (paused) { return; }
+    seconds -= 1;
+    if (seconds <= 0) {
+      window.clearInterval(timer);
+      window.location.reload();
+      return;
+    }
+    render();
+  }, 1000);
 }
 
 // ============================================================================
@@ -654,6 +628,7 @@ document.addEventListener('DOMContentLoaded', function() {
   initThemeToggleForms();
   initSiteBannerDismiss();
   initDocumentationAssets();
+  initHealthRefresh();
 
   document.addEventListener('click', function(e) {
     const btn = e.target.closest('[data-action]');
@@ -720,173 +695,5 @@ function loadScriptsInOrder(urls) {
 function initIndeterminateCheckboxes() {
   document.querySelectorAll('input[type="checkbox"][data-indeterminate]').forEach(function(checkbox) {
     checkbox.indeterminate = true;
-  });
-}
-
-// ============================================================================
-// PWA: SW update notification with dedicated banner (not just a toast)
-// ============================================================================
-
-function isInstalledApp() {
-  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
-}
-
-function showUpdateNotification(registration) {
-  if (!isInstalledApp()) {
-    if (registration.waiting) { registration.waiting.postMessage({ type: 'SKIP_WAITING' }); }
-    return;
-  }
-  const dock = document.getElementById('banner-dock');
-  if (!dock || dock.querySelector('[data-update-banner]')) { return; }
-  const banner = document.createElement('div');
-  banner.className = 'site-banner site-banner-info';
-  banner.setAttribute('data-update-banner', '');
-  const label = document.createElement('span');
-  label.className = 'site-banner-text';
-  label.textContent = dock.dataset.updateAvailable;
-  const updateButton = document.createElement('button');
-  updateButton.type = 'button';
-  updateButton.className = 'btn btn-primary btn-sm';
-  updateButton.textContent = dock.dataset.updateNow;
-  updateButton.addEventListener('click', updateApp);
-  const laterButton = document.createElement('button');
-  laterButton.type = 'button';
-  laterButton.className = 'btn btn-secondary btn-sm';
-  laterButton.textContent = dock.dataset.updateLater;
-  laterButton.addEventListener('click', function() { banner.remove(); });
-  banner.append(label, updateButton, laterButton);
-  dock.appendChild(banner);
-}
-
-let updateAccepted = false;
-let reloading = false;
-
-function reloadOnce() {
-  if (reloading) { return; }
-  reloading = true;
-  window.location.reload();
-}
-
-function updateApp() {
-  updateAccepted = true;
-  navigator.serviceWorker.ready.then(function(registration) {
-    if (registration.waiting) {
-      registration.waiting.postMessage({ type: 'SKIP_WAITING' });
-      window.setTimeout(reloadOnce, 5000);
-    } else {
-      reloadOnce();
-    }
-  });
-}
-
-async function removeServiceWorkers() {
-  try {
-    const basePath = document.documentElement.dataset.baseurlPath || '';
-    const scope = !basePath || basePath === '/' ? '/' : basePath + '/';
-    const scopeURL = new URL(scope, window.location.origin).href;
-    const registrations = await navigator.serviceWorker.getRegistrations();
-    await Promise.all(registrations.filter(function(registration) {
-      return registration.scope === scopeURL;
-    }).map(function(registration) {
-      return registration.unregister();
-    }));
-    const names = await caches.keys();
-    await Promise.all(names.filter(function(name) {
-      return name.startsWith('ipgaze-');
-    }).map(function(name) {
-      return caches.delete(name);
-    }));
-  } catch (error) {
-    return;
-  }
-}
-
-// ============================================================================
-// PWA Service Worker registration
-// ============================================================================
-
-if ('serviceWorker' in navigator) {
-  var postOfflineVariant = function(registration) {
-    if (navigator.onLine === false) { return; }
-    var meta = document.querySelector('meta[name="offline-variant"]');
-    var variant = meta ? meta.content : '';
-    var worker = navigator.serviceWorker.controller || (registration && registration.active);
-    if (worker && variant) {
-      worker.postMessage({ type: 'OFFLINE_VARIANT', variant: variant });
-    }
-  };
-
-  var offlineRoot = document.documentElement;
-  window.OFFLINE_STRINGS = {
-    lang: offlineRoot.lang || 'en',
-    dir: offlineRoot.dir || 'ltr',
-    title: offlineRoot.dataset.offlineTitle,
-    heading: offlineRoot.dataset.offlineTitle,
-    message: offlineRoot.dataset.offlineMessage,
-    unavailable_title: offlineRoot.dataset.offlineUnavailableTitle,
-    unavailable_heading: offlineRoot.dataset.offlineUnavailableHeading,
-    unavailable_message: offlineRoot.dataset.offlineUnavailableMessage,
-    reload: offlineRoot.dataset.offlineTryAgain
-  };
-
-  function storeOfflineStrings() {
-    if (!('caches' in window) || typeof Response !== 'function') { return; }
-    var offlineStringsCache = 'ipgaze-offline-strings-' + (APP_BUILD_STAMP || 'current');
-    caches.open(offlineStringsCache).then(function(cache) {
-      return cache.put(appURL('/offline-strings.json'), new Response(JSON.stringify(window.OFFLINE_STRINGS), {
-        headers: { 'Content-Type': 'application/json' }
-      }));
-    }).catch(function() {});
-  }
-
-  // Register once, before update acceptance can occur. A controller change
-  // reloads only after the user accepts the update and only once.
-  navigator.serviceWorker.addEventListener('controllerchange', function() {
-    if (updateAccepted) {
-      reloadOnce();
-    }
-  });
-
-  window.addEventListener('load', function() {
-    const basePath = document.documentElement.dataset.baseurlPath || '';
-    const scope = !basePath || basePath === '/' ? '/' : basePath + '/';
-    const workerRequired = document.querySelector('meta[name="service-worker"][content="required"]') !== null;
-    if (!isInstalledApp() && !workerRequired) {
-      removeServiceWorkers();
-      return;
-    }
-    navigator.serviceWorker.register(appURL('/sw.js'), {
-      scope: scope,
-      updateViaCache: 'none'
-    }).then(function(reg) {
-      storeOfflineStrings();
-      postOfflineVariant(reg);
-      window.addEventListener('online', function() {
-        postOfflineVariant(reg);
-      });
-      if (reg.waiting && navigator.serviceWorker.controller) {
-        updateApp();
-      }
-      var checkForUpdate = function() {
-        reg.update().catch(function() {});
-      };
-      checkForUpdate();
-      document.addEventListener('visibilitychange', function() {
-        if (document.visibilityState === 'visible') { checkForUpdate(); }
-      });
-      window.addEventListener('online', checkForUpdate);
-      reg.addEventListener('updatefound', function() {
-        const w = reg.installing;
-        if (!w) { return; }
-        w.addEventListener('statechange', function() {
-          if (w.state === 'installed' && navigator.serviceWorker.controller) {
-            showUpdateNotification(reg);
-          }
-        });
-      });
-      setInterval(checkForUpdate, 60 * 60 * 1000);
-    }).catch(function(err) {
-      console.warn('Service worker registration failed:', err);
-    });
   });
 }

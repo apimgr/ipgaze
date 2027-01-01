@@ -2,7 +2,9 @@ package sourcehealth
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +54,28 @@ func TestMarkGoneIgnoresTransientStatuses(t *testing.T) {
 	}
 }
 
+func TestMarkConfigurationFailureRecordsErrorAndRedactsURL(t *testing.T) {
+	previous := slog.Default()
+	var output bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		sourceStates.Lock()
+		delete(sourceStates.states, "test_configuration")
+		delete(sourceStates.warned, "test_configuration")
+		sourceStates.Unlock()
+	})
+	if !MarkConfigurationFailure("test_configuration", "https://example.test/list?token=sensitive", 403) {
+		t.Fatal("403 was not classified as a configuration failure")
+	}
+	if status, ok := Status("test_configuration"); !ok || status != "error" {
+		t.Fatalf("source state = %q, %v; want error, true", status, ok)
+	}
+	if strings.Contains(output.String(), "sensitive") || !strings.Contains(output.String(), "token=xxxxx") || !strings.Contains(output.String(), "configuration failure: HTTP 403") {
+		t.Fatalf("configuration warning is missing or contains an unredacted URL: %s", output.String())
+	}
+}
+
 func TestWarnOutdatedLogsOncePerSourcePerDay(t *testing.T) {
 	var output bytes.Buffer
 	previous := slog.Default()
@@ -63,5 +87,31 @@ func TestWarnOutdatedLogsOncePerSourcePerDay(t *testing.T) {
 	WarnOutdated(id)
 	if got := strings.Count(output.String(), "GeoIP database outdated"); got != 1 {
 		t.Fatalf("warning count = %d, want 1; output: %s", got, output.String())
+	}
+}
+
+func TestRedactURLCoversEverySensitiveQueryName(t *testing.T) {
+	raw := "https://example.test/list?token=one&session=two&code=three&key=four&password=five&secret=six&auth=seven&pwd=eight&api_key=nine&apikey=ten&access_token=eleven&refresh_token=twelve&visible=kept"
+	redacted := RedactURL(raw)
+	for _, name := range []string{"token", "session", "code", "key", "password", "secret", "auth", "pwd", "api_key", "apikey", "access_token", "refresh_token"} {
+		if !strings.Contains(redacted, name+"=xxxxx") {
+			t.Errorf("redacted URL %q does not mask %s", redacted, name)
+		}
+	}
+	if !strings.Contains(redacted, "visible=kept") {
+		t.Errorf("redacted URL %q removed a non-sensitive query value", redacted)
+	}
+	for _, value := range []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"} {
+		if strings.Contains(redacted, "="+value) {
+			t.Errorf("redacted URL %q retained secret value %s", redacted, value)
+		}
+	}
+}
+
+func TestRedactErrorMasksRequestURL(t *testing.T) {
+	requestErr := &url.Error{Op: "Get", URL: "https://example.test/list?api_key=private", Err: errors.New("dial failed")}
+	got := RedactError(requestErr).Error()
+	if strings.Contains(got, "private") || !strings.Contains(got, "api_key=xxxxx") || !strings.Contains(got, "request failed") {
+		t.Fatalf("RedactError() = %q, want masked URL and generic failure", got)
 	}
 }

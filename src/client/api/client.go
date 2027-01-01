@@ -2,6 +2,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -154,14 +155,16 @@ func normalizeFieldName(field string) string {
 
 // APIClient is an HTTP client for the ipgaze API.
 type APIClient struct {
-	baseURL    string
-	token      string
-	userAgent  string
-	lang       string
-	httpClient *http.Client
-	retry      retryPolicy
-	cacheMu    sync.RWMutex
-	cache      *responseCache
+	baseURL         string
+	token           string
+	userAgent       string
+	lang            string
+	httpClient      *http.Client
+	retry           retryPolicy
+	tokenMu         sync.RWMutex
+	cacheMu         sync.RWMutex
+	cache           *responseCache
+	cacheGeneration uint64
 }
 
 // NewAPIClient creates a new APIClient for the given base URL. Optional
@@ -191,6 +194,19 @@ func NewAPIClient(baseURL, token string, identity ...string) *APIClient {
 	}
 }
 
+// SetBearerToken replaces the bearer credential used by subsequent requests.
+func (c *APIClient) SetBearerToken(token string) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	c.token = token
+}
+
+func (c *APIClient) bearerToken() string {
+	c.tokenMu.RLock()
+	defer c.tokenMu.RUnlock()
+	return c.token
+}
+
 // SetTimeout overrides the HTTP request timeout with the resolved
 // server.timeout config value (AI.md PART 32 cli.yml server section).
 func (c *APIClient) SetTimeout(d time.Duration) {
@@ -205,11 +221,13 @@ func (c *APIClient) ConfigureCache(enabled bool, dir string, ttl time.Duration, 
 	if !enabled || dir == "" || ttl <= 0 || maxSize <= 0 {
 		c.cacheMu.Lock()
 		c.cache = nil
+		c.cacheGeneration++
 		c.cacheMu.Unlock()
 		return
 	}
 	c.cacheMu.Lock()
 	c.cache = &responseCache{dir: dir, ttl: ttl, maxSize: maxSize}
+	c.cacheGeneration++
 	c.cacheMu.Unlock()
 }
 
@@ -241,6 +259,236 @@ type PortCheckResponse struct {
 	IP        string `json:"ip"`
 	Port      uint64 `json:"port"`
 	Reachable bool   `json:"reachable"`
+}
+
+// OwnerTokenScopeRead and OwnerTokenScopeReadWrite are the supported linked-token scopes.
+const (
+	OwnerTokenScopeRead      = "read"
+	OwnerTokenScopeReadWrite = "read-write"
+)
+
+// OwnerToken describes masked metadata returned by the token management API.
+type OwnerToken struct {
+	ID         string  `json:"id"`
+	Kind       string  `json:"kind"`
+	Name       string  `json:"name,omitempty"`
+	Scope      string  `json:"scope"`
+	Masked     string  `json:"token_masked"`
+	Status     string  `json:"status"`
+	CreatedAt  *string `json:"created_at"`
+	LastUsedAt *string `json:"last_used_at"`
+	ExpiresAt  *string `json:"expires_at"`
+}
+
+// OwnerTokenList is the primary and linked token inventory for one owner.
+type OwnerTokenList struct {
+	Primary   *OwnerToken  `json:"primary"`
+	Linked    []OwnerToken `json:"linked"`
+	MaxLinked int          `json:"max_linked"`
+}
+
+// LinkedTokenCreateRequest contains the fields accepted by the linked-token API.
+type LinkedTokenCreateRequest struct {
+	Name      string `json:"name"`
+	Scope     string `json:"scope,omitempty"`
+	Expires   string `json:"expires,omitempty"`
+	ExpiresOn string `json:"expires_on,omitempty"`
+}
+
+// LinkedTokenCreateResponse contains the one-time linked token value.
+type LinkedTokenCreateResponse struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Scope     string  `json:"scope"`
+	Token     string  `json:"linked_token"`
+	ExpiresAt *string `json:"expires_at"`
+}
+
+// OwnerTokenRevokeResponse reports the token and resource counts removed with an owner.
+type OwnerTokenRevokeResponse struct {
+	Tokens    int64 `json:"tokens"`
+	Resources int64 `json:"resources"`
+}
+
+// IssueOwnerToken creates the caller's primary owner token without credentials.
+func (c *APIClient) IssueOwnerToken(ctx context.Context) (string, error) {
+	var response struct {
+		OwnerToken string `json:"owner_token"`
+	}
+	if err := c.doTokenJSONRequest(ctx, http.MethodPost, "server/preferences/tokens/primary", nil, &response); err != nil {
+		return "", err
+	}
+	if response.OwnerToken == "" {
+		return "", errors.New("server returned an empty owner token")
+	}
+	return response.OwnerToken, nil
+}
+
+// ListOwnerTokens returns masked metadata for the primary and linked tokens.
+func (c *APIClient) ListOwnerTokens(ctx context.Context) (*OwnerTokenList, error) {
+	var response OwnerTokenList
+	if err := c.doTokenJSONRequest(ctx, http.MethodGet, "server/preferences/tokens", nil, &response); err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
+// CreateLinkedToken creates a scoped token for one external client.
+func (c *APIClient) CreateLinkedToken(ctx context.Context, input LinkedTokenCreateRequest) (*LinkedTokenCreateResponse, error) {
+	var response LinkedTokenCreateResponse
+	if err := c.doTokenJSONRequest(ctx, http.MethodPost, "server/preferences/tokens", input, &response); err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
+// PrimaryTokenAction reveals or rotates the authenticated primary owner token.
+func (c *APIClient) PrimaryTokenAction(ctx context.Context, action string) (string, error) {
+	if action != "reveal" && action != "rotate" {
+		return "", fmt.Errorf("unsupported primary token action %q", action)
+	}
+	var response struct {
+		OwnerToken string `json:"owner_token"`
+	}
+	if err := c.doTokenJSONRequest(ctx, http.MethodPost, "server/preferences/tokens/primary/"+action, nil, &response); err != nil {
+		return "", err
+	}
+	return response.OwnerToken, nil
+}
+
+// RevokePrimaryToken revokes the primary owner and all its linked tokens/resources.
+func (c *APIClient) RevokePrimaryToken(ctx context.Context, confirmation string) (*OwnerTokenRevokeResponse, error) {
+	var response OwnerTokenRevokeResponse
+	if err := c.doTokenJSONRequest(ctx, http.MethodDelete, "server/preferences/tokens/primary", map[string]string{"confirm": confirmation}, &response); err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
+// RevealLinkedToken reveals the current value of one linked token.
+func (c *APIClient) RevealLinkedToken(ctx context.Context, id string) (string, error) {
+	return c.linkedTokenSecretAction(ctx, id, "reveal")
+}
+
+// RotateLinkedToken replaces one linked token and returns its new value.
+func (c *APIClient) RotateLinkedToken(ctx context.Context, id string) (string, error) {
+	return c.linkedTokenSecretAction(ctx, id, "rotate")
+}
+
+func (c *APIClient) linkedTokenSecretAction(ctx context.Context, id, action string) (string, error) {
+	if err := validateTokenID(id); err != nil {
+		return "", err
+	}
+	var response struct {
+		LinkedToken string `json:"linked_token"`
+	}
+	path := "server/preferences/tokens/" + urlutil.EncodePathSegment(id) + "/" + action
+	if err := c.doTokenJSONRequest(ctx, http.MethodPost, path, nil, &response); err != nil {
+		return "", err
+	}
+	return response.LinkedToken, nil
+}
+
+// UpdateLinkedToken changes the name and expiry of one linked token.
+func (c *APIClient) UpdateLinkedToken(ctx context.Context, id string, input LinkedTokenCreateRequest) (*OwnerToken, error) {
+	if err := validateTokenID(id); err != nil {
+		return nil, err
+	}
+	var response OwnerToken
+	path := "server/preferences/tokens/" + urlutil.EncodePathSegment(id)
+	if err := c.doTokenJSONRequest(ctx, http.MethodPatch, path, input, &response); err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
+// RevokeLinkedToken revokes one linked token by its public ID.
+func (c *APIClient) RevokeLinkedToken(ctx context.Context, id string) error {
+	if err := validateTokenID(id); err != nil {
+		return err
+	}
+	return c.doTokenJSONRequest(ctx, http.MethodDelete, "server/preferences/tokens/"+urlutil.EncodePathSegment(id), nil, nil)
+}
+
+func validateTokenID(id string) error {
+	if strings.TrimSpace(id) == "" || strings.ContainsAny(id, "/\\") {
+		return errors.New("a valid linked token ID is required")
+	}
+	return nil
+}
+
+func (c *APIClient) doTokenJSONRequest(ctx context.Context, method, route string, input any, output any) error {
+	discovery, err := c.Autodiscover(ctx)
+	if err != nil {
+		return err
+	}
+	path := VersionedAPIPath(discovery.APIVersion, route)
+	var body io.Reader
+	if input != nil {
+		encoded, err := json.Marshal(input)
+		if err != nil {
+			return fmt.Errorf("encode token request: %w", err)
+		}
+		body = bytes.NewReader(encoded)
+	}
+	requestURL := c.baseURL + path
+	request, err := http.NewRequestWithContext(ctx, method, requestURL, body)
+	if err != nil {
+		return fmt.Errorf("create token request: %w", err)
+	}
+	request.Header.Set("Accept", "application/json")
+	if input != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if c.userAgent != "" {
+		request.Header.Set("User-Agent", c.userAgent)
+	}
+	if c.lang != "" {
+		request.Header.Set("Accept-Language", c.lang)
+	}
+	token := c.bearerToken()
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := c.doWithRetry(ctx, request, method == http.MethodGet)
+	if err != nil {
+		return &ConnectionError{URL: requestURL, Err: err}
+	}
+	defer func() { _ = response.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read token response: %w", err)
+	}
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return &APIError{StatusCode: response.StatusCode, URL: requestURL, Body: strings.TrimSpace(string(data))}
+	}
+	var envelope struct {
+		OK      bool            `json:"ok"`
+		Data    json.RawMessage `json:"data"`
+		Message string          `json:"message"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return fmt.Errorf("decode token response envelope: %w", err)
+	}
+	if !envelope.OK {
+		if envelope.Message != "" {
+			return errors.New(envelope.Message)
+		}
+		return errors.New("server returned an unsuccessful token response")
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		c.invalidateCacheForToken(token)
+	}
+	if output == nil {
+		return nil
+	}
+	if len(envelope.Data) == 0 || string(envelope.Data) == "null" {
+		return errors.New("server returned an empty token response")
+	}
+	if err := json.Unmarshal(envelope.Data, output); err != nil {
+		return fmt.Errorf("decode token response data: %w", err)
+	}
+	return nil
 }
 
 // CheckPort asks the server to check whether its caller's TCP port is reachable.
@@ -443,8 +691,8 @@ func (c *APIClient) DownloadBinary(ctx context.Context, filename, dst string) (w
 	if c.lang != "" {
 		req.Header.Set("Accept-Language", c.lang)
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if token := c.bearerToken(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := c.doWithRetry(ctx, req, true)
 	if err != nil {
@@ -482,8 +730,10 @@ func (c *APIClient) DownloadBinary(ctx context.Context, filename, dst string) (w
 // doAPIRequest performs an HTTP GET request and returns the response body.
 func (c *APIClient) doAPIRequest(ctx context.Context, path, accept string) (body []byte, retErr error) {
 	requestURL := c.baseURL + path
+	token := c.bearerToken()
+	cache, cacheGeneration := c.cacheState()
 	var stale *cachedResponse
-	if cached, ok := c.cachedResponse(requestURL, accept); ok {
+	if cached, ok := c.cachedResponse(cache, requestURL, accept, token); ok {
 		if !cached.MustRevalidate && cached.ExpiresAt.After(time.Now()) {
 			return cached.Body, nil
 		}
@@ -500,8 +750,8 @@ func (c *APIClient) doAPIRequest(ctx context.Context, path, accept string) (body
 	if c.lang != "" {
 		req.Header.Set("Accept-Language", c.lang)
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if stale != nil {
 		if stale.ETag != "" {
@@ -523,14 +773,13 @@ func (c *APIClient) doAPIRequest(ctx context.Context, path, accept string) (body
 		if stale == nil {
 			return nil, &APIError{StatusCode: resp.StatusCode, URL: requestURL, Body: "unexpected not-modified response"}
 		}
-		cache := c.cacheForRequest()
 		if cache == nil {
 			return nil, &APIError{StatusCode: resp.StatusCode, URL: requestURL, Body: "cache disabled during revalidation"}
 		}
 		now := time.Now()
 		expiresAt, noStore, mustRevalidate, hasFreshness := cacheFreshness(resp.Header, now, cache.ttl)
 		if noStore {
-			c.removeCachedResponse(requestURL, accept)
+			c.removeCachedResponse(cache, requestURL, accept, token)
 			return stale.Body, nil
 		}
 		if hasFreshness {
@@ -543,7 +792,7 @@ func (c *APIClient) doAPIRequest(ctx context.Context, path, accept string) (body
 		if value := resp.Header.Get("Last-Modified"); value != "" {
 			stale.LastModified = value
 		}
-		c.storeResponse(requestURL, accept, *stale)
+		c.storeResponse(cache, cacheGeneration, requestURL, accept, token, *stale)
 		return stale.Body, nil
 	}
 	body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -557,13 +806,12 @@ func (c *APIClient) doAPIRequest(ctx context.Context, path, accept string) (body
 			Body:       strings.TrimSpace(string(body)),
 		}
 	}
-	cache := c.cacheForRequest()
 	if cache != nil {
 		expiresAt, noStore, mustRevalidate, _ := cacheFreshness(resp.Header, time.Now(), cache.ttl)
 		if noStore {
-			c.removeCachedResponse(requestURL, accept)
+			c.removeCachedResponse(cache, requestURL, accept, token)
 		} else if resp.StatusCode == http.StatusOK {
-			c.storeResponse(requestURL, accept, cachedResponse{
+			c.storeResponse(cache, cacheGeneration, requestURL, accept, token, cachedResponse{
 				ExpiresAt:      expiresAt,
 				MustRevalidate: mustRevalidate,
 				Body:           body,

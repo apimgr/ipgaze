@@ -3,6 +3,7 @@ package svcmgr
 import (
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -24,4 +25,21 @@ func serviceStatusQueryWith(run func(...string) ([]byte, error), args []string, 
 		}
 	}
 	return nil, fmt.Errorf("%s status query failed: %w: %s", args[0], err, strings.TrimSpace(string(output)))
+}
+
+func parseServicePID(output string) string {
+	fields := strings.Fields(output)
+	for index, field := range fields {
+		if !strings.EqualFold(strings.Trim(field, "():;"), "pid") {
+			continue
+		}
+		for _, candidate := range fields[index+1:] {
+			candidate = strings.Trim(candidate, "():;")
+			pid, err := strconv.ParseUint(candidate, 10, 32)
+			if err == nil && pid > 0 {
+				return strconv.FormatUint(pid, 10)
+			}
+		}
+	}
+	return ""
 }

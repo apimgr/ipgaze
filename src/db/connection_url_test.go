@@ -66,6 +66,20 @@ func TestSQLiteDataSourceNameRejectsKeyValueStrings(t *testing.T) {
 	}
 }
 
+func TestSQLiteDataSourceNameRejectsFileURLQueryParameters(t *testing.T) {
+	for _, raw := range []string{
+		"file:custom.db?mode=ro",
+		"file:///tmp/custom.db?_pragma=foreign_keys(0)",
+		"file:custom.db?",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			if _, err := sqliteDataSourceName(raw, t.TempDir()); err == nil {
+				t.Fatalf("sqliteDataSourceName(%q) accepted driver query parameters", raw)
+			}
+		})
+	}
+}
+
 func TestNewDB_SQLiteFileURL(t *testing.T) {
 	dbDir := t.TempDir()
 	cfg := &config.DatabaseConfig{Driver: "sqlite", URL: "file:custom.db"}

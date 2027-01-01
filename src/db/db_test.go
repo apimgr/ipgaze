@@ -179,8 +179,8 @@ func TestStoreWriteTimeoutBudgets(t *testing.T) {
 		{name: "remote transaction", got: remote.transactionWriteTimeout(), want: 30 * time.Second},
 		{name: "SQLite bulk", got: sqlite.bulkWriteTimeout(), want: 10 * time.Second},
 		{name: "remote bulk", got: remote.bulkWriteTimeout(), want: 60 * time.Second},
-		{name: "SQLite migration", got: sqlite.migrationWriteTimeout(), want: 5 * time.Minute},
-		{name: "remote migration", got: remote.migrationWriteTimeout(), want: 5 * time.Minute},
+		{name: "SQLite schema write", got: sqlite.databaseWriteTimeout(), want: 5 * time.Minute},
+		{name: "remote schema write", got: remote.databaseWriteTimeout(), want: 5 * time.Minute},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -263,7 +263,7 @@ func TestNewDB_SQLite(t *testing.T) {
 	}
 	// Schema should have created at least one table
 	if count == 0 {
-		t.Error("expected at least one table after schema migration")
+		t.Error("expected at least one table after schema setup")
 	}
 }
 
@@ -374,7 +374,8 @@ func TestNewDB_LibSQLMissingURL(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg := &config.DatabaseConfig{
 		Driver: "libsql",
-		URL:    "", // missing URL
+		// missing URL
+		URL: "",
 	}
 
 	_, err := NewDB(cfg, tmpDir)

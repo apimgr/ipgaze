@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"reflect"
 	"syscall"
 	"testing"
 	"time"
@@ -47,8 +48,10 @@ func TestRunRegistersSignalsBeforeReadiness(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		var steps []string
 		runtime := &serverRuntime{
-			httpServer: &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})},
+			httpServer:      &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})},
+			startupObserver: func(name string) { steps = append(steps, name) },
 			onReady: func() {
 				process, findErr := os.FindProcess(os.Getpid())
 				if findErr != nil {
@@ -63,8 +66,12 @@ func TestRunRegistersSignalsBeforeReadiness(t *testing.T) {
 				return os.WriteFile(marker, []byte("clean shutdown\n"), 0600)
 			},
 		}
-		if err := run(context.Background(), &Config{Listener: listener, runtime: runtime}); err != nil {
+		if err := run(context.Background(), &ServerRuntimeConfig{Listener: listener, runtime: runtime}); err != nil {
 			t.Fatal(err)
+		}
+		want := []string{startupStepSignals, startupStepHTTPServing, startupStepReadiness, startupStepShutdown}
+		if !reflect.DeepEqual(steps, want) {
+			t.Fatalf("runtime startup steps = %v, want %v", steps, want)
 		}
 		return
 	}
@@ -94,11 +101,11 @@ func TestServerRuntimeSupportsHTTPSOnly(t *testing.T) {
 		httpsServer: &http.Server{TLSConfig: tlsConfig},
 		httpsHub:    netutil.NewListenerHub(listener),
 	}
-	config := &Config{Ready: ready, runtime: runtime}
+	appConfig := &ServerRuntimeConfig{Ready: ready, runtime: runtime}
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
-		result <- run(ctx, config)
+		result <- run(ctx, appConfig)
 	}()
 
 	select {
@@ -128,7 +135,7 @@ func TestRunServesHealthRouteAndShutsDownOnContextCancellation(t *testing.T) {
 	appServer := server.NewHTTPServer(nil, server.NewCache(0))
 	appServer.SetConfig(appConfig)
 	appServer.HealthHandler = handler.NewHealthHandler("test", "commit", "build", "production", time.Now())
-	runtimeConfig := &Config{
+	runtimeConfig := &ServerRuntimeConfig{
 		App:      appConfig,
 		Listener: listener,
 		Ready:    ready,
@@ -204,7 +211,7 @@ func TestRunMarksShuttingDownBeforeShutdownCallbacks(t *testing.T) {
 	runtime.onReady = cancel
 	result := make(chan error, 1)
 	go func() {
-		result <- run(ctx, &Config{Listener: listener, runtime: runtime})
+		result <- run(ctx, &ServerRuntimeConfig{Listener: listener, runtime: runtime})
 	}()
 	select {
 	case err := <-result:

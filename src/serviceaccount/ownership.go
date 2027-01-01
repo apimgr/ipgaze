@@ -10,8 +10,10 @@ import (
 )
 
 type Marker struct {
-	UID int
-	GID int
+	UID          int
+	GID          int
+	UserCreated  bool
+	GroupCreated bool
 }
 
 func MarkerPath(orgName, internalName string) string {
@@ -21,6 +23,10 @@ func MarkerPath(orgName, internalName string) string {
 func WriteMarker(path string, marker Marker) error {
 	if marker.UID < 1 || marker.GID < 1 {
 		return fmt.Errorf("invalid service account identity")
+	}
+	if !marker.UserCreated && !marker.GroupCreated {
+		marker.UserCreated = true
+		marker.GroupCreated = true
 	}
 	directory := filepath.Dir(path)
 	if err := os.MkdirAll(directory, 0o755); err != nil {
@@ -50,7 +56,7 @@ func WriteMarker(path string, marker Marker) error {
 		_ = temporary.Close()
 		return fmt.Errorf("set service account marker permissions: %w", err)
 	}
-	content := fmt.Sprintf("version=1\nuid=%d\ngid=%d\n", marker.UID, marker.GID)
+	content := fmt.Sprintf("version=2\nuid=%d\ngid=%d\nuser_created=%t\ngroup_created=%t\n", marker.UID, marker.GID, marker.UserCreated, marker.GroupCreated)
 	if _, err := temporary.WriteString(content); err != nil {
 		_ = temporary.Close()
 		return fmt.Errorf("write service account marker: %w", err)
@@ -103,8 +109,12 @@ func ReadMarker(path string) (Marker, bool, error) {
 	if err := scanner.Err(); err != nil {
 		return Marker{}, false, fmt.Errorf("read service account marker: %w", err)
 	}
-	if len(values) != 3 || values["version"] != "1" {
+	version := values["version"]
+	if version != "1" && version != "2" {
 		return Marker{}, false, fmt.Errorf("service account marker has an unsupported format")
+	}
+	if (version == "1" && len(values) != 3) || (version == "2" && len(values) != 5) {
+		return Marker{}, false, fmt.Errorf("service account marker is malformed")
 	}
 	uid, err := strconv.Atoi(values["uid"])
 	if err != nil || uid < 1 {
@@ -114,7 +124,17 @@ func ReadMarker(path string) (Marker, bool, error) {
 	if err != nil || gid < 1 {
 		return Marker{}, false, fmt.Errorf("service account marker GID is invalid")
 	}
-	return Marker{UID: uid, GID: gid}, true, nil
+	marker := Marker{UID: uid, GID: gid, UserCreated: true, GroupCreated: true}
+	if version == "2" {
+		userCreated, userErr := strconv.ParseBool(values["user_created"])
+		groupCreated, groupErr := strconv.ParseBool(values["group_created"])
+		if userErr != nil || groupErr != nil || (!userCreated && !groupCreated) {
+			return Marker{}, false, fmt.Errorf("service account ownership flags are invalid")
+		}
+		marker.UserCreated = userCreated
+		marker.GroupCreated = groupCreated
+	}
+	return marker, true, nil
 }
 
 func RemoveMarker(path string) error {

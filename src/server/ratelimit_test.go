@@ -612,9 +612,8 @@ func TestRateLimitMiddlewareWritesAuditEvent(t *testing.T) {
 		t.Fatalf("read audit.log: %v", err)
 	}
 	for _, expected := range []string{
-		`"event":"security.rate_limit_exceeded"`,
+		`"event_code":"security.rate_limit_exceeded"`,
 		`"source":"api"`,
-		`"ip":"192.0.2.99"`,
 		`"user_agent":"rate-limit-test-agent"`,
 		`"endpoint":"/api/v1/ip"`,
 		`"limit":1`,
@@ -622,6 +621,16 @@ func TestRateLimitMiddlewareWritesAuditEvent(t *testing.T) {
 		if !strings.Contains(string(content), expected) {
 			t.Errorf("audit log missing %q: %s", expected, content)
 		}
+	}
+	if strings.Contains(string(content), `"src_endpoint"`) || strings.Contains(string(content), `"ip":"192.0.2.99"`) {
+		t.Errorf("rate-limit audit event persisted a client address outside PCI DSS: %s", content)
+	}
+	securityData, err := os.ReadFile(filepath.Join(logDir, "security.log"))
+	if err != nil {
+		t.Fatalf("read security.log: %v", err)
+	}
+	if !strings.Contains(string(securityData), "192.0.2.99") {
+		t.Errorf("security log omitted the rate-limited client's address: %s", securityData)
 	}
 	if strings.Contains(string(content), "never-log") {
 		t.Errorf("audit log retained sensitive query data: %s", content)

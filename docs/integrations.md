@@ -121,7 +121,7 @@ or `POST /api/v1/server/preferences/tokens/primary`, then create one linked
 token per MCP client. Linked tokens default to `read-write`; choose `read` for
 clients that only need lookup access. Read tokens can call `GET`, `HEAD`, and
 `OPTIONS` operations; writes require `read-write`. Operator-only API tools are listed only when the request
-carries a valid `server.token` bearer credential. Token-management operations
+carries a valid `server.operator_token` bearer credential. Token-management operations
 are never exposed as MCP tools. Use a linked token for each client; do not put
 the primary owner token or operator token in an MCP client's configuration.
 The public MCP setup guide (`/server/help/mcp`) describes the
@@ -150,14 +150,14 @@ raw error text.
 
 **Enable in `server.yml` or a `server.d/` drop-in:**
 ```yaml
-metrics:
+metric:
   enabled: true
 ```
 
 Each service token is generated and stored in `secrets.yml` when absent; read
 the matching value there and send it in `Authorization: Bearer <token>`.
 Do not put service tokens in `server.yml` or a drop-in.
-`metrics.allow_unauthenticated` can disable token checks for a
+`metric.allow_unauthenticated` can disable token checks for a
 firewalled internal network, but must not be enabled on a publicly reachable
 server. See the
 [metrics configuration](configuration.md) and AI.md PART 20 for the full
@@ -186,8 +186,8 @@ access-control requirements.
 
 Cache, scheduler, Tor, Go runtime, and local system metrics are also available
 when their related features are enabled. System CPU, memory, and data-directory
-disk metrics require `metrics.include_system: true`; Go runtime metrics
-require `metrics.include_runtime: true`. The system metrics use the
+disk metrics require the fixed system-metrics setting; Go runtime metrics
+require the fixed runtime-metrics setting. The system metrics use the
 `ipgaze_system_*` prefix and runtime metrics use `ipgaze_go_*`.
 
 Scrape interval recommendation: `15s` or `30s`.

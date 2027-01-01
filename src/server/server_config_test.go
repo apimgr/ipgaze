@@ -30,10 +30,10 @@ func TestReloadRuntimeConfigRebuildsActiveHandler(t *testing.T) {
 	stableHandler := srv.Handler()
 	previousRouter := reflect.ValueOf(srv.router).Pointer()
 	cfg := config.DefaultConfig()
-	cfg.Server.BaseURL = "/nested"
-	cfg.Server.Token = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	cfg.Server.BasePath = "/nested"
+	cfg.Server.OperatorToken = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
 	cfg.Server.Pages.Help.MCP = "Reloaded MCP project guidance."
-	srv.ReloadRuntimeConfig(cfg, cfg.Server.BaseURL)
+	srv.ReloadRuntimeConfig(cfg, cfg.Server.BasePath)
 
 	if reflect.ValueOf(srv.router).Pointer() == previousRouter {
 		t.Fatal("runtime config reload did not replace the active router")
@@ -41,7 +41,7 @@ func TestReloadRuntimeConfigRebuildsActiveHandler(t *testing.T) {
 	if srv.config != cfg || srv.BaseURL != "/nested" {
 		t.Errorf("runtime config/base URL = %p/%q, want %p/%q", srv.config, srv.BaseURL, cfg, "/nested")
 	}
-	if !srv.ValidateOperatorToken(cfg.Server.Token) {
+	if !srv.ValidateOperatorToken(cfg.Server.OperatorToken) {
 		t.Fatal("runtime config reload did not refresh the operator token hash")
 	}
 	if srv.PagesHandler.Config != cfg {
@@ -60,9 +60,9 @@ func TestReloadRuntimeConfigRebuildsActiveHandler(t *testing.T) {
 func TestReloadRuntimeConfigRejectsMalformedOperatorToken(t *testing.T) {
 	srv := testServer()
 	cfg := config.DefaultConfig()
-	cfg.Server.Token = "adm_invalid"
-	srv.ReloadRuntimeConfig(cfg, cfg.Server.BaseURL)
-	if srv.ValidateOperatorToken(cfg.Server.Token) {
+	cfg.Server.OperatorToken = "adm_invalid"
+	srv.ReloadRuntimeConfig(cfg, cfg.Server.BasePath)
+	if srv.ValidateOperatorToken(cfg.Server.OperatorToken) {
 		t.Fatal("malformed operator token was accepted after config reload")
 	}
 }
@@ -71,7 +71,7 @@ func TestConfiguredAPIVersionRoutesAndDiscovery(t *testing.T) {
 	srv := testServer()
 	cfg := config.DefaultConfig()
 	cfg.Server.APIVersion = "v2"
-	srv.ReloadRuntimeConfig(cfg, cfg.Server.BaseURL)
+	srv.ReloadRuntimeConfig(cfg, cfg.Server.BasePath)
 
 	response := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/ip", nil))

@@ -1,9 +1,10 @@
-//go:build gui && darwin
+//go:build darwin
 
 package gui
 
 import (
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 )
@@ -33,4 +34,13 @@ func SetAutostartEnabled(enabled bool) error {
 		return err
 	}
 	return writeUserEntry(path, launchAgentPlist(executable), 0o600)
+}
+
+func launchAgentPlist(executable string) string {
+	return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+		"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" +
+		"<plist version=\"1.0\">\n<dict>\n" +
+		"<key>Label</key><string>apimgr.ipgaze-cli</string>\n" +
+		"<key>ProgramArguments</key><array><string>" + html.EscapeString(executable) + "</string></array>\n" +
+		"<key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
 }

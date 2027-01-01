@@ -59,3 +59,24 @@ func TestServiceStatusQueryAcceptsProviderInactiveMarkers(t *testing.T) {
 		})
 	}
 }
+
+func TestParseServicePID(t *testing.T) {
+	tests := []struct {
+		name   string
+		output string
+		want   string
+	}{
+		{name: "runit", output: "run: /service/ipgaze: (pid 123) 8s", want: "123"},
+		{name: "s6", output: "up (pid 456) 17 seconds", want: "456"},
+		{name: "windows SCM", output: "PID : 789\n", want: "789"},
+		{name: "zero PID", output: "PID : 0\n"},
+		{name: "missing PID", output: "inactive"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := parseServicePID(test.output); got != test.want {
+				t.Fatalf("parseServicePID() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}

@@ -11,14 +11,16 @@
 - Never take over an existing human account, modify an existing account's IDs/shell/home, or reuse root identity/group for privilege dropping.
 
 ## CRITICAL - ALWAYS DO
-- Detect escalation per OS and skip the prompt when already root/admin or when no supported method is available. User-mode service installation remains available when escalation is unavailable; unsupported system-service operations return an informative error.
+- Detect escalation per OS and skip the prompt when already root/admin or when no supported method is available. Non-root installation uses systemd --user on Linux, a LaunchAgent on macOS, or a per-user Windows Task Scheduler ONLOGON task; Linux OpenRC/runit/s6/SysVinit and BSD have no user service, so print the documented guidance and exit successfully.
 - Run the idempotent account and directory setup during startup and before `--service --install`; user installs create no system account. Create a dedicated `{internal_name}` system identity by default, with matching UID/GID selected from the specified safe range and well-known IDs excluded.
 - Bind privileged ports before dropping Unix privileges. On macOS, launchd starts as root for privileged startup and the binary drops to the dedicated account; Windows uses `NT SERVICE\\{internal_name}`.
-- Detect the host init in order: systemd, running OpenRC, runit, active s6, SysVinit, then platform-specific rc.d/launchd/Windows. System containers with systemd/OpenRC are normal service hosts.
+- Detect the host init in order: systemd, running OpenRC, runit, active s6, SysVinit, then platform-specific rc.d/launchd/Windows. Honor service-context signals including `INVOCATION_ID`, `RC_SVCNAME`, `SVDIR`, and `S6_LOGGING`. System containers with systemd/OpenRC are normal service hosts.
 - Keep each service manager's supervisor PID separate from the server's own PID. Preserve required writable paths and privilege behavior in generated service definitions.
+- Windows system services use the Virtual Service Account; non-elevated installs use the current user's ONLOGON Task Scheduler task and never create a system service or account.
 - Set `HOME` to the resolved `{data_dir}` in generated systemd and OpenRC system service definitions; retain it after the process drops privileges.
 - For runit, install under `/etc/sv/{internal_name}`, enable through the active `runsvdir` scan directory, wait up to 10 seconds for `supervise/ok`, and use `sv` for lifecycle operations; both scripts are mode `0755`.
 - Make `--service --disable` stop and disable while retaining service file, data, and identity; `--service --uninstall` confirms, removes all listed state and identity, and leaves the binary.
+- Persist system LaunchDaemon disable state with launchd's service override while keeping the plist installed; report loaded state separately from persistent auto-start state.
 - Document service and maintenance commands as specified, including backup/restore/update/setup/security/token/scheduler/config/email/Tor operations and their authorization/confirmation requirements.
 - Keep server help's service and maintenance command syntax, exit codes, authorization, and confirmation behavior in sync with PART 8 and PART 23; include only the documented long-form flags plus `-h` and `-v`.
 - Localize every human-readable heading, description, status label, and explanatory phrase in service, maintenance, shell, and update help through `cli.*` keys; keep syntax, flags, subcommands, paths, config keys, and exit codes literal.
@@ -44,7 +46,7 @@
 - Keep service supervisor PID files distinct from the application's PID file.
 - Service disable preserves data; uninstall is destructive and requires an explicit confirmation.
 
-<!-- Refreshed against AI.md revision 8b5a7b0a604c (2026-12-29). -->
+<!-- Refreshed against AI.md 0.0.202701010244 (2027-01-01). -->
 
 ---
 For complete details, see AI.md PART 23 and PART 24

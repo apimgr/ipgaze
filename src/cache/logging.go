@@ -73,6 +73,14 @@ func (l *loggingCache) Flush(ctx context.Context) error {
 func (l *loggingCache) Ping(ctx context.Context) error { return l.inner.Ping(ctx) }
 func (l *loggingCache) Close() error                   { return l.inner.Close() }
 
+func (l *loggingCache) Stats(ctx context.Context) (Stats, error) {
+	provider, ok := l.inner.(StatsProvider)
+	if !ok {
+		return Stats{}, ErrStatsUnavailable
+	}
+	return provider.Stats(ctx)
+}
+
 func (l *loggingCache) SupportsRateLimitWindow() bool {
 	counter, ok := l.inner.(SlidingWindowCounter)
 	return ok && counter.SupportsRateLimitWindow()

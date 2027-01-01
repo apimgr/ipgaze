@@ -16,14 +16,14 @@ func IsRunningAsService() bool {
 	if paths.IsRunningInContainer() || os.Getenv("_DAEMON_CHILD") != "" {
 		return false
 	}
-	if hasServiceManagerEnvironment(os.Getenv("INVOCATION_ID"), os.Getenv("SVDIR"), os.Getenv("S6_LOGGING")) {
+	if hasServiceManagerEnvironment(os.Getenv("INVOCATION_ID"), os.Getenv("SVDIR"), os.Getenv("S6_LOGGING"), os.Getenv("RC_SVCNAME")) {
 		return true
 	}
 	return os.Getppid() == 1
 }
 
-func hasServiceManagerEnvironment(invocationID, serviceDir, s6Logging string) bool {
-	return invocationID != "" || serviceDir != "" || s6Logging != ""
+func hasServiceManagerEnvironment(invocationID, serviceDir, s6Logging, rcServiceName string) bool {
+	return invocationID != "" || serviceDir != "" || s6Logging != "" || rcServiceName != ""
 }
 
 func prepareServiceDirectories(paths.Directories, string) error { return nil }
@@ -40,4 +40,26 @@ func startWindowsService() error {
 
 func stopWindowsService() error {
 	return errors.New("windows service stop is unavailable on this platform")
+}
+
+func disableWindowsService() error {
+	return errors.New("windows service disable is unavailable on this platform")
+}
+
+func isWindowsProcessElevated() bool { return true }
+
+func windowsSystemServiceInstalled() bool { return false }
+
+func windowsUserTaskInstalled() bool { return false }
+
+func windowsUserTaskCreateArgs(string) []string { return nil }
+
+func windowsUserTaskInfo() (bool, bool, bool, error) {
+	return false, false, false, errors.New("windows user service task status is unavailable on this platform")
+}
+
+func windowsProcessIDForCurrentExecutable() string { return "" }
+
+func startWindowsUserTask() error {
+	return errors.New("windows user service task is unavailable on this platform")
 }

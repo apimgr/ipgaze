@@ -76,9 +76,7 @@ repository:        https://github.com/apimgr/ipgaze
   the last good entries remain active, and never-loaded sources report degraded
 - Health reports show localized component labels, using category labels for
   dynamic blocklist and data-source IDs; public-IP lookup is one aggregate
-  dependency check regardless of the number of upstream echo services;
-  preserved legacy credentials that cannot be migrated appear as a degraded
-  reason
+  dependency check regardless of the number of upstream echo services.
 - Current vulnerability information for security reporting
 - Optional Trivy vulnerability database updates for container scanning
 - Installable web app support with offline access to static assets
@@ -103,7 +101,7 @@ repository:        https://github.com/apimgr/ipgaze
 |------|-------------|-------------|
 | **Anonymous** | Any visitor or API client | Public IP/GeoIP lookups, public site pages, and token issuance without an account. |
 | **Owner** | Credential-only identity with no profile or login | Use owner-token features, including authenticated MCP access and linked-token management. |
-| **Operator** | Person who deploys and manages the server | Configure and maintain the service; can restore `server.token` on the public tokens page to manage the system owner's scoped linked tokens and moderate resources; there is no separate admin web UI. |
+| **Operator** | Person who deploys and manages the server | Configure and maintain the service; can restore `server.operator_token` on the public tokens page to manage the system owner's scoped linked tokens and moderate resources; there is no separate admin web UI. |
 
 The product has no user accounts, passwords, or login sessions. Public lookup endpoints remain available without authentication.
 
@@ -129,7 +127,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 | Threat intelligence publishers | External sources for VPN, proxy, Tor, and abuse indicators | Previously available protection data remains in use when an update fails |
 | Monosans proxy-list | Supplies the public HTTP proxy IP list used for local proxy detection; only the list URL is requested, and no visitor address is sent. Policy: https://github.com/monosans/proxy-list/blob/main/LICENSE | Previously available proxy data remains in use when an update fails |
 | GitHub Releases API | Supplies release metadata for software update checks; the server sends the repository and release query, not visitor data. Policy: https://docs.github.com/en/site-policy/github-terms/github-terms-of-service | Update checks report no update when the source is unavailable |
-| Vulnerability data publishers | External sources for vulnerability reporting | Previously available vulnerability data remains available when an update fails |
+| NVD/NIST JSON 2.0 data feeds | Public shared vulnerability feeds; no NVD API key or per-application credential is used | Previously verified vulnerability data remains available when a feed update fails |
 | Aqua Security Trivy database registry | Optional OCI vulnerability database source | Disabled by default; when enabled, the last good database remains available if an update fails |
 | Operator-selected mail service | Sends operator notifications and report acknowledgments | Email delivery may be delayed or unavailable while the service is unreachable |
 | Official service | A compatible service available to CLI users | The CLI can be configured to use another compatible server |
@@ -252,8 +250,8 @@ and do not change the canonical or echoip contracts.
 | `GET` | `/theme.css` | None | — Binary | Serve the theme stylesheet for the current request preferences. |  |
 | `GET` | `/server/tracking.js` | None | — Binary | Serve configured analytics JavaScript only after analytics consent; return 404 when tracking is disabled, consent is absent, or the request uses an overlay network. |  |
 | `GET` | `/cli/binaries/{filename}` | Optional bearer token | — Binary | Download a published CLI binary when binary download authorization is enabled. |  |
-| `GET` | `/api/healthz.txt` | None | — Binary | Plain-text response from the unversioned health alias. |  |
-| `GET` | `/api/{api_version}/server/healthz.txt` | None | — Binary | Plain-text response from the versioned health endpoint. |  |
+| `GET` | `/api/healthz.txt` | None | — | Plain-text response from the unversioned health alias. |  |
+| `GET` | `/api/{api_version}/server/healthz.txt` | None | — | Plain-text response from the versioned health endpoint. |  |
 | `GET` | `/api/{api_version}/version` | None | v1Version | Return the running server version for CLI compatibility checks. |  |
 | `GET` | `/manifest.json` | None | — Binary | Serve the installable web app manifest. |  |
 | `GET` | `/sw.js` | None | — Binary | Serve the service worker for offline static assets. |  |
@@ -284,6 +282,7 @@ are never masked by country-based content restrictions.
 | Public IP lookup | `.page-header`, `.page-header--hero`, `.page-title`, `.page-lead`, `.text-center`, `.badge`, `.badge-{status}`, `.stack`, `.cluster`, `.homepage-current-ip`, `.homepage-current-ip-value`, `.homepage-lookup-grid`, `.search-form`, `.search-form-row`, `.search-form-input`, `.btn`, `.btn-primary`, `.btn-secondary`, `.btn-lg`, `.copy-value`, `.copy-btn`, `.copy-icon`, `.copy-text`, `.table-wrapper`, `.data-table`, `.long-string`, `.visually-hidden`, `.grid`, `.hub-list`, `.hub-item`, `.hub-link`, `.hub-title`, `.hub-desc`, `.text-muted`, `.stats-grid`, `.stat`, `.stat-label`, `.stat-value`, `.form-group`, `.form-group-label`, `.input`, `.input-lg`, `.code-block`, `.code-content`, `.alert`, `.alert-info`, `.map-preview`, `.map-tile`, `.map-marker-overlay` | Caller IP and available GeoIP details, a prominent copyable current IP in the lead, a JavaScript-independent GET form for another IP in the format widget, CLI examples, and the GeoIP map preview; a long IPv6 remains in a constrained, single-line scroll-box beside its copy control without widening the page; results stack above the widget until both columns can fit the table minimum, then use two columns; map attribution and coordinate fallback stay visible when required | The lookup form preserves the requested address in the URL and server-rendered result; GeoIP fields may be unavailable; the Tor/I2P notice appears for hidden services; map tiles load lazily and coordinates remain visible when unavailable |
 | GeoIP map preview | `.map-preview`, `.map-tile`, `.map-marker-overlay` | Full-width responsive square preview with a location marker; coordinates and view-larger link remain available if the tile fails, while Tor/I2P shows coordinates only | Tile loading, loaded, unavailable; coordinates remain visible when available |
 | Form submission | `.btn` | Actions show visible progress and suppress accidental repeat submissions | Normal, busy, and ready again after an error or restored page |
+| PWA lifecycle | `.banner-dock`, `.site-banner`, `[data-js-offline-indicator]`, `[data-install-action]` | Offline status and update/install prompts appear only when their browser events apply; the app remains fully usable without JavaScript or a service worker | Online/offline, update available, dismissed update, install available, installed, and registration failure |
 
 ### JavaScript features
 
@@ -291,7 +290,8 @@ are never masked by country-based content restrictions.
 |------|------------------|---------|-------------|--------------------------------|
 | `static/js/pages/home.js` | Homepage | Lookup command preview | Visitors change the address, output field, or port to update the displayed result and curl command before opening or copying it. | The preview combines multiple live form values and lookup data; HTML and CSS cannot compute and update that output. |
 | `static/js/pages/home.js` | Homepage | GeoIP map tile fallback | Visitors retain the coordinate view when a map tile fails to load. | The browser's resource load/error event identifies tile failure; HTML and CSS cannot react to that event and switch the preview state. |
-| `static/js/pages/healthz.js` | Health page | Refresh countdown | Visitors see the seconds remaining before the health page reloads automatically. | HTML and CSS cannot decrement a displayed value and navigate when its countdown reaches zero. |
+| `static/js/app.js` | Health page | Accessible refresh countdown | Visitors pause or resume the 30-second refresh; reduced-motion visitors start paused. | The browser must track elapsed seconds, honor the reduced-motion preference, and navigate when the countdown completes. |
+| `static/js/components/pwa.js` | PWA lifecycle | Offline status, build recovery, service worker updates, and installation | Visitors see connection state, accept or defer an app update, retry after a build change, or install the app when the browser offers it. | Browser online, service worker, install, and response-build events require event handlers; the server-rendered page and its regular forms remain usable without them. |
 | `static/js/app.js` | OpenAPI and GraphQL documentation | Load interactive documentation assets on demand | Visitors open an API documentation page and receive its ordered vendor and page scripts. | The browser must load and sequence JavaScript resources only when the corresponding interactive documentation page is present. |
 | `static/js/docs-graphql.js` | GraphQL documentation | Interactive query explorer and editor accessibility | Visitors compose and run GraphQL queries and use labeled, responsive editor controls. | The vendor explorer executes queries and creates its editor controls in the browser; the no-JavaScript form and endpoint link remain server-rendered. |
 | `static/js/docs-swagger.js` | OpenAPI documentation | Interactive API explorer and accessibility normalization | Visitors expand operations, inspect server selection, and try API requests with accessible headings and labels. | The vendor explorer renders and executes the interactive API controls in the browser; the OpenAPI endpoint remains available without JavaScript. |

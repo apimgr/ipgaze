@@ -134,20 +134,31 @@ func assertLayoutStructure(t *testing.T, page, source string) {
 			}
 			index++
 		}
-		for index < len(elements)-1 {
+		for index < len(elements) && elements[index].Data != "script" {
 			switch elements[index].Data {
 			case "dialog":
 			case "noscript":
-				if index != len(elements)-2 {
-					t.Errorf("%s: tracking fallback must be the last body element before the script", page)
+				for later := index + 1; later < len(elements); later++ {
+					if elements[later].Data != "script" {
+						t.Errorf("%s: tracking fallback must be the last non-script body element", page)
+						break
+					}
 				}
 			default:
-				t.Errorf("%s: only dialogs and the final tracking fallback may follow the toast region before the script", page)
+				t.Errorf("%s: only dialogs and the final tracking fallback may follow the toast region before scripts", page)
 			}
 			index++
 		}
-		if len(elements) == 0 || elements[len(elements)-1].Data != "script" {
-			t.Errorf("%s: the single script must be the last body child", page)
+		if index == len(elements) {
+			t.Errorf("%s: scripts must follow the toast region and dialogs", page)
+		} else {
+			for index < len(elements) {
+				if elements[index].Data != "script" {
+					t.Errorf("%s: script elements must be the final body children", page)
+					break
+				}
+				index++
+			}
 		}
 	}
 	if findElementByID(doc, "nav-toggle") != nil || findElementByID(doc, "nav-panel") != nil || findElementByClass(doc, "nav-overlay") != nil {

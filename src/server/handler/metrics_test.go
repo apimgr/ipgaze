@@ -5,8 +5,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
 	applog "github.com/apimgr/ipgaze/src/log"
@@ -252,6 +254,47 @@ func TestMetricsAuth_ValidTokenAllowed(t *testing.T) {
 
 	if w.Result().StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want 200", w.Result().StatusCode)
+	}
+}
+
+func TestMetricsAuthResponseTimingParity(t *testing.T) {
+	h := MetricsAuth(metricsTestConfig("secret", "", ""), "secret", okHandler())
+	valid := make([]time.Duration, 0, 200)
+	invalid := make([]time.Duration, 0, 200)
+	for range 200 {
+		for _, outcome := range []struct {
+			token string
+			want  int
+			dest  *[]time.Duration
+		}{
+			{token: "secret", want: http.StatusOK, dest: &valid},
+			{token: "wrong", want: http.StatusUnauthorized, dest: &invalid},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "/server/metrics", nil)
+			req.Header.Set("Authorization", "Bearer "+outcome.token)
+			rec := httptest.NewRecorder()
+			start := time.Now()
+			h.ServeHTTP(rec, req)
+			*outcome.dest = append(*outcome.dest, time.Since(start))
+			if rec.Code != outcome.want {
+				t.Fatalf("metrics auth status for valid=%t = %d, want %d", outcome.want == http.StatusOK, rec.Code, outcome.want)
+			}
+		}
+	}
+	median := func(samples []time.Duration) time.Duration {
+		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+		return samples[len(samples)/2]
+	}
+	validMedian, invalidMedian := median(valid), median(invalid)
+	if validMedian < metricsAuthFloor || invalidMedian < metricsAuthFloor {
+		t.Fatalf("metrics auth medians below floor: valid=%v invalid=%v floor=%v", validMedian, invalidMedian, metricsAuthFloor)
+	}
+	delta := validMedian - invalidMedian
+	if delta < 0 {
+		delta = -delta
+	}
+	if delta > 25*time.Millisecond {
+		t.Fatalf("metrics auth outcome medians differ by %v: valid=%v invalid=%v (maximum 25ms)", delta, validMedian, invalidMedian)
 	}
 }
 

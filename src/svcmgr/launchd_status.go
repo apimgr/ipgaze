@@ -27,8 +27,30 @@ func launchdProcessStatus(output string) (string, string) {
 	return state, pid
 }
 
-func shouldUnloadLaunchd(status StatusInfo) bool {
-	return status.AutoStart == "enabled"
+func shouldUnloadLaunchd(status SystemServiceStatusInfo) bool {
+	return status.Loaded
+}
+
+func launchdServiceEnabled(output, label string) bool {
+	needle := `"` + label + `"`
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.Contains(line, needle) {
+			continue
+		}
+		parts := strings.SplitN(line, "=>", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		value := strings.ToLower(strings.Trim(strings.TrimSpace(parts[1]), ";"))
+		if value == "true" || value == "disabled" {
+			return false
+		}
+		if value == "false" || value == "enabled" {
+			return true
+		}
+	}
+	return true
 }
 
 func restartLaunchd(stop, start func() error) error {

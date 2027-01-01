@@ -1,8 +1,9 @@
 # Translating IPGaze
 
 This guide describes how to contribute translations for the web interface and
-command line client. English is the source locale. Translators should edit a
-target locale file and never change `en.json` as part of a translation update.
+the CLI, TUI, and GUI client interfaces. English is the source locale.
+Translators should edit a target locale file and never change `en.json` as
+part of a translation update.
 
 ## Current languages
 

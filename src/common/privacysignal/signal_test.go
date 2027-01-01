@@ -29,8 +29,8 @@ func TestDetectPrivacySignal(t *testing.T) {
 			if tt.dnt != "" {
 				r.Header.Set("DNT", tt.dnt)
 			}
-			if got := Detect(r, tt.honorGPC, tt.honorDNT); got != tt.want {
-				t.Fatalf("Detect() = %q, want %q", got, tt.want)
+			if got := DetectPrivacySignal(r, tt.honorGPC, tt.honorDNT); got != tt.want {
+				t.Fatalf("DetectPrivacySignal() = %q, want %q", got, tt.want)
 			}
 		})
 	}

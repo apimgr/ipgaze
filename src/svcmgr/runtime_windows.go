@@ -8,7 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/apimgr/ipgaze/src/paths"
 	"golang.org/x/sys/windows"
@@ -26,6 +29,9 @@ func IsRunningAsService() bool {
 }
 
 func restartWindowsService() error {
+	if !windowsSystemServiceInstalled() {
+		return restartWindowsUserTask()
+	}
 	return withWindowsService(func(service *mgr.Service) error {
 		return restartWindowsServiceWith(service.Query, func() error {
 			_, err := service.Control(svc.Stop)
@@ -37,6 +43,9 @@ func restartWindowsService() error {
 }
 
 func startWindowsService() error {
+	if !windowsSystemServiceInstalled() {
+		return startWindowsUserTask()
+	}
 	return withWindowsService(func(service *mgr.Service) error {
 		return startWindowsServiceWith(service.Query, func() error {
 			return service.Start()
@@ -45,12 +54,185 @@ func startWindowsService() error {
 }
 
 func stopWindowsService() error {
+	if !windowsSystemServiceInstalled() {
+		return stopWindowsUserTask()
+	}
 	return withWindowsService(func(service *mgr.Service) error {
 		return stopWindowsServiceWith(service.Query, func() error {
 			_, err := service.Control(svc.Stop)
 			return err
 		}, 60*time.Second, 250*time.Millisecond)
 	})
+}
+
+func disableWindowsService() error {
+	if !windowsSystemServiceInstalled() {
+		return exec.Command("schtasks.exe", "/Change", "/TN", appName, "/DISABLE").Run()
+	}
+	return exec.Command("sc.exe", "config", appName, "start=", "disabled").Run()
+}
+
+func isWindowsProcessElevated() bool { return windows.Token(0).IsElevated() }
+
+func windowsSystemServiceInstalled() bool {
+	manager, err := mgr.Connect()
+	if err != nil {
+		return false
+	}
+	defer manager.Disconnect()
+	service, err := manager.OpenService(appName)
+	if err != nil {
+		return false
+	}
+	_ = service.Close()
+	return true
+}
+
+func windowsUserTaskInstalled() bool {
+	installed, _, _, err := queryWindowsUserTask()
+	return err == nil && installed
+}
+
+func windowsUserTaskInfo() (bool, bool, bool, error) {
+	return queryWindowsUserTask()
+}
+
+func queryWindowsUserTask() (bool, bool, bool, error) {
+	output, err := exec.Command("schtasks.exe", "/Query", "/TN", appName, "/FO", "LIST").CombinedOutput()
+	if err != nil {
+		lower := strings.ToLower(string(output))
+		if strings.Contains(lower, "cannot find the file") || strings.Contains(lower, "does not exist") || strings.Contains(lower, "not found") {
+			return false, false, false, nil
+		}
+		return false, false, false, fmt.Errorf("query Windows user service task %s: %w: %s", appName, err, strings.TrimSpace(string(output)))
+	}
+	running, enabled := parseWindowsTaskStatus(string(output))
+	return true, running, enabled, nil
+}
+
+func parseWindowsTaskStatus(output string) (running, enabled bool) {
+	status := ""
+	for _, line := range strings.Split(string(output), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if ok && strings.EqualFold(strings.TrimSpace(key), "Status") {
+			status = strings.ToLower(strings.TrimSpace(value))
+		}
+	}
+	return strings.Contains(status, "running"), status != "disabled"
+}
+
+type windowsProcessIdentity struct {
+	PID  uint32
+	Path string
+}
+
+func uniqueWindowsProcessIDForPath(path string, processes []windowsProcessIdentity) string {
+	path = filepath.Clean(path)
+	var match uint32
+	for _, process := range processes {
+		if process.PID == 0 || !strings.EqualFold(filepath.Clean(process.Path), path) {
+			continue
+		}
+		if match != 0 {
+			return ""
+		}
+		match = process.PID
+	}
+	if match == 0 {
+		return ""
+	}
+	return strconv.FormatUint(uint64(match), 10)
+}
+
+func windowsProcessIDForCurrentExecutable() string {
+	path, err := currentBinaryPath()
+	if err != nil {
+		return ""
+	}
+	processes, err := windowsProcesses()
+	if err != nil {
+		return ""
+	}
+	return uniqueWindowsProcessIDForPath(path, processes)
+}
+
+func windowsProcesses() ([]windowsProcessIdentity, error) {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot Windows processes: %w", err)
+	}
+	defer windows.CloseHandle(snapshot)
+	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	if err := windows.Process32First(snapshot, &entry); err != nil {
+		return nil, fmt.Errorf("read Windows process snapshot: %w", err)
+	}
+	var processes []windowsProcessIdentity
+	for {
+		if process, ok := windowsProcessPath(entry.ProcessID); ok {
+			processes = append(processes, process)
+		}
+		if err := windows.Process32Next(snapshot, &entry); err != nil {
+			if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+				return processes, nil
+			}
+			return nil, fmt.Errorf("advance Windows process snapshot: %w", err)
+		}
+	}
+}
+
+func windowsProcessPath(pid uint32) (windowsProcessIdentity, bool) {
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return windowsProcessIdentity{}, false
+	}
+	defer windows.CloseHandle(process)
+	buffer := make([]uint16, 32768)
+	size := uint32(len(buffer))
+	if err := windows.QueryFullProcessImageName(process, 0, &buffer[0], &size); err != nil {
+		return windowsProcessIdentity{}, false
+	}
+	return windowsProcessIdentity{PID: pid, Path: windows.UTF16ToString(buffer[:size])}, true
+}
+
+func windowsUserTaskCreateArgs(binaryPath string) []string {
+	return []string{"/Create", "/SC", "ONLOGON", "/TN", appName,
+		"/TR", windowsServiceBinaryPath(binaryPath), "/F"}
+}
+
+func startWindowsUserTask() error {
+	installed, _, _, err := queryWindowsUserTask()
+	if err != nil {
+		return err
+	}
+	if !installed {
+		return fmt.Errorf("Windows user service task %s is not installed", appName)
+	}
+	return exec.Command("schtasks.exe", "/Run", "/TN", appName).Run()
+}
+
+func stopWindowsUserTask() error {
+	installed, _, _, err := queryWindowsUserTask()
+	if err != nil {
+		return err
+	}
+	if !installed {
+		return fmt.Errorf("Windows user service task %s is not installed", appName)
+	}
+	return exec.Command("schtasks.exe", "/End", "/TN", appName).Run()
+}
+
+func restartWindowsUserTask() error {
+	installed, _, _, err := queryWindowsUserTask()
+	if err != nil {
+		return err
+	}
+	if !installed {
+		return fmt.Errorf("Windows user service task %s is not installed", appName)
+	}
+	if err := exec.Command("schtasks.exe", "/End", "/TN", appName).Run(); err != nil {
+		return fmt.Errorf("stop Windows user service task: %w", err)
+	}
+	return exec.Command("schtasks.exe", "/Run", "/TN", appName).Run()
 }
 
 func withWindowsService(action func(*mgr.Service) error) error {
@@ -168,6 +350,15 @@ func refreshWindowsDefinition() error {
 
 	service, err := manager.OpenService(appName)
 	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		if windowsUserTaskInstalled() {
+			binaryPath, err := currentBinaryPath()
+			if err != nil {
+				return err
+			}
+			if err := createWindowsUserTask(binaryPath); err != nil {
+				return fmt.Errorf("refresh Windows user logon task: %w", err)
+			}
+		}
 		return nil
 	}
 	if err != nil {

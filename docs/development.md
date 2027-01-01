@@ -240,6 +240,15 @@ individual test names, or `--run REGEX` to select tests by name. Run
 and the Docker container deadline. The default Go test deadline is 35 minutes
 to cover the full page, theme, language, and viewport matrix.
 
+Check that each CI provider has the required Part 27 workflow files with:
+
+```bash
+./tests/provider_workflow_inventory.sh
+```
+
+This checks workflow inventory only. Provider workflow behavior is exercised
+by the configured provider pipelines.
+
 ## Documentation
 
 ### Build Docs Locally

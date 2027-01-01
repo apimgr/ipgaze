@@ -48,14 +48,14 @@ func TestInitializeRandomizedSchedulerSchedulesPersistsDefaultsOnlyOnce(t *testi
 	if err := initializeRandomizedSchedulerSchedules(cfg, persist); err != nil {
 		t.Fatalf("initializeRandomizedSchedulerSchedules: %v", err)
 	}
-	if len(saved) != 3 {
-		t.Fatalf("persisted %d schedules, want missing GeoIP/update-check and legacy blocklist defaults", len(saved))
+	if len(saved) != 2 {
+		t.Fatalf("persisted %d schedules, want missing GeoIP and update-check schedules", len(saved))
 	}
 	if cfg.Scheduler.CVEUpdate.Schedule != "14 4 * * *" {
 		t.Fatalf("operator schedule changed to %q", cfg.Scheduler.CVEUpdate.Schedule)
 	}
-	if cfg.Scheduler.BlocklistUpdate.Schedule != saved["scheduler.blocklist_update.schedule"] {
-		t.Fatalf("blocklist schedule %q does not match persisted value %q", cfg.Scheduler.BlocklistUpdate.Schedule, saved["scheduler.blocklist_update.schedule"])
+	if cfg.Scheduler.BlocklistUpdate.Schedule != "0 4 * * *" {
+		t.Fatalf("configured blocklist schedule changed to %q", cfg.Scheduler.BlocklistUpdate.Schedule)
 	}
 	if cfg.Scheduler.GeoIPUpdate.Schedule == "" || cfg.Scheduler.UpdateCheck.Schedule == "" {
 		t.Fatal("missing task schedules were not initialized")
@@ -68,7 +68,7 @@ func TestInitializeRandomizedSchedulerSchedulesPersistsDefaultsOnlyOnce(t *testi
 	if err := initializeRandomizedSchedulerSchedules(cfg, persist); err != nil {
 		t.Fatalf("initializeRandomizedSchedulerSchedules second time: %v", err)
 	}
-	if len(saved) != 3 {
+	if len(saved) != 2 {
 		t.Fatalf("second initialization persisted new values, got %d saved schedules", len(saved))
 	}
 }

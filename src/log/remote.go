@@ -429,7 +429,7 @@ func isBlockedLokiIP(ip netip.Addr) bool {
 	return false
 }
 
-func newLokiHTTPClient(timeout time.Duration) *http.Client {
+func newLokiHTTPClient(timeout time.Duration, allowPrivateDestination bool) *http.Client {
 	client := tor.NewHTTPClient(timeout)
 	base, ok := client.Transport.(*http.Transport)
 	if !ok {
@@ -458,7 +458,11 @@ func newLokiHTTPClient(timeout time.Duration) *http.Client {
 			ips = answers
 		}
 		for _, ip := range ips {
-			if isBlockedLokiIP(ip) {
+			if allowPrivateDestination {
+				if !isPrivateLokiIP(ip) {
+					return nil, errors.New("HTTP loki destination resolves outside a private network")
+				}
+			} else if isBlockedLokiIP(ip) {
 				return nil, errors.New("loki destination resolves to a prohibited address")
 			}
 		}
@@ -473,7 +477,7 @@ func newLokiHTTPClient(timeout time.Duration) *http.Client {
 			if len(via) >= 5 {
 				return errors.New("too many loki redirects")
 			}
-			if !strings.EqualFold(req.URL.Scheme, "https") || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			if !strings.EqualFold(req.URL.Scheme, via[0].URL.Scheme) || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 				return errors.New("cross-origin or insecure loki redirect refused")
 			}
 			return nil
@@ -481,13 +485,46 @@ func newLokiHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
+func isPrivateLokiIP(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
+func isPrivateLokiHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return isPrivateLokiIP(ip)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	answers, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(answers) == 0 {
+		return false
+	}
+	for _, ip := range answers {
+		if !isPrivateLokiIP(ip) {
+			return false
+		}
+	}
+	return true
+}
+
 func newLokiSink(cfg RemoteLokiConfig, redact func(string) string) (*remoteSink, error) {
 	u, err := http.NewRequest(http.MethodPost, cfg.PushURL, nil)
 	if err != nil || u.URL == nil || u.URL.Host == "" || u.URL.User != nil || !strings.HasSuffix(u.URL.Path, "/loki/api/v1/push") {
 		return nil, errors.New("invalid push URL")
 	}
-	if cfg.testTransport == nil && !strings.EqualFold(u.URL.Scheme, "https") {
-		return nil, errors.New("loki requires HTTPS")
+	privateHost := isPrivateLokiHost(u.URL.Hostname())
+	allowPrivateDestination := privateHost && (strings.EqualFold(u.URL.Scheme, "http") || strings.EqualFold(u.URL.Scheme, "https"))
+	if cfg.testTransport == nil {
+		if !allowPrivateDestination && !strings.EqualFold(u.URL.Scheme, "https") {
+			return nil, errors.New("loki requires HTTPS or private-network HTTP")
+		}
+		if strings.EqualFold(u.URL.Scheme, "http") && !privateHost {
+			return nil, errors.New("HTTP loki destination must be loopback or private-network")
+		}
 	}
 	if cfg.AuthType != "none" && cfg.AuthType != "bearer" && cfg.AuthType != "basic" {
 		return nil, errors.New("invalid Loki authentication type")
@@ -495,7 +532,7 @@ func newLokiSink(cfg RemoteLokiConfig, redact func(string) string) (*remoteSink,
 	if cfg.AuthType == "bearer" && cfg.BearerToken == "" || cfg.AuthType == "basic" && (cfg.Username == "" || cfg.Password == "") {
 		return nil, errors.New("loki credentials are incomplete")
 	}
-	client := newLokiHTTPClient(10 * time.Second)
+	client := newLokiHTTPClient(10*time.Second, allowPrivateDestination)
 	if cfg.testTransport != nil {
 		client = &http.Client{Timeout: 10 * time.Second, Transport: cfg.testTransport}
 	}
@@ -629,9 +666,17 @@ func newSyslogSink(cfg RemoteConfig, redact func(string) string) (*remoteSink, e
 			var dialErr error
 			switch remote.Transport {
 			case "udp":
-				conn, dialErr = dialer.DialContext(ctx, "udp", address)
+				network := "udp"
+				if strings.HasPrefix(address, string(filepath.Separator)) {
+					network = "unixgram"
+				}
+				conn, dialErr = dialer.DialContext(ctx, network, address)
 			case "tcp":
-				conn, dialErr = dialer.DialContext(ctx, "tcp", address)
+				network := "tcp"
+				if strings.HasPrefix(address, string(filepath.Separator)) {
+					network = "unix"
+				}
+				conn, dialErr = dialer.DialContext(ctx, network, address)
 			case "tls":
 				var raw net.Conn
 				raw, dialErr = dialer.DialContext(ctx, "tcp", address)
@@ -697,7 +742,16 @@ func remoteTLSPath(configDir, file string) (string, error) {
 
 func syslogAddress(address, transport string) (string, string, error) {
 	address = strings.TrimSpace(address)
-	if address == "" || strings.ContainsAny(address, "/\\@ \t\r\n") {
+	if address == "" || strings.ContainsAny(address, "\\@ \t\r\n") {
+		return "", "", errors.New("invalid syslog address")
+	}
+	if strings.HasPrefix(address, string(filepath.Separator)) {
+		if transport == "tls" || !filepath.IsAbs(address) || filepath.Clean(address) != address {
+			return "", "", errors.New("invalid syslog Unix socket path")
+		}
+		return address, "", nil
+	}
+	if strings.Contains(address, "/") {
 		return "", "", errors.New("invalid syslog address")
 	}
 	defaultPort := "514"

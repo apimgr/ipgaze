@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/ssl"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -66,9 +68,9 @@ func (resolver *URLResolver) Update(cfg *config.AppConfig) {
 	settings := &urlResolverSettings{
 		mode:        strings.TrimSpace(cfg.Server.Mode),
 		detection:   cfg.Server.URLDetection,
-		baseURLPath: cfg.Server.BaseURL,
+		baseURLPath: cfg.Server.BasePath,
 		port:        cfg.Server.Port,
-		sslEnabled:  cfg.Server.SSL.Enabled,
+		sslEnabled:  effectiveSSLForURL(cfg),
 	}
 	settings.domains = configuredURLDomains(settings.mode)
 	resolver.learningMu.Lock()
@@ -80,6 +82,34 @@ func (resolver *URLResolver) Update(cfg *config.AppConfig) {
 	}
 	resolver.publishLearningState(settings, time.Now())
 	resolver.learningMu.Unlock()
+}
+
+func effectiveSSLForURL(cfg *config.AppConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	switch cfg.Server.SSL.Enabled {
+	case config.SSLModeTrue:
+		return true
+	case config.SSLModeFalse:
+		return false
+	}
+	if cfg.Server.SSL.LetsEncrypt.Enabled {
+		return true
+	}
+	mode := strings.TrimSpace(cfg.Server.Mode)
+	domains := configuredURLDomains(mode)
+	fqdn := startupURLHost(&urlResolverSettings{mode: mode, domains: domains})
+	if fqdn != "" {
+		domains = append([]string{fqdn}, domains...)
+	}
+	domains = append(domains, cfg.Server.SSL.LetsEncrypt.Domains...)
+	manager := ssl.NewSSLManager(ssl.SSLManagerConfig{
+		CertPath: filepath.Join(config.ConfigDirectory(), "ssl"),
+		CertFile: cfg.Server.SSL.Cert,
+		KeyFile:  cfg.Server.SSL.Key,
+	})
+	return manager.HasValidCertificate(domains)
 }
 
 // ObserveProxyRequest records a validated host and protocol from a trusted proxy.
@@ -255,14 +285,14 @@ func (resolver *URLResolver) current() *urlResolverSettings {
 			return settings
 		}
 	}
-	return NewURLResolver(config.Get()).settings.Load()
+	return NewURLResolver(config.GetCurrentServerConfig()).settings.Load()
 }
 
 func requestURLResolver(tr *TrustResolver) *URLResolver {
 	if tr != nil && tr.urlResolver != nil {
 		return tr.urlResolver
 	}
-	return NewURLResolver(config.Get())
+	return NewURLResolver(config.GetCurrentServerConfig())
 }
 
 // ConfigureURLResolver replaces the process startup resolver after config load
@@ -314,7 +344,7 @@ func processURLResolver() *URLResolver {
 	if resolver := startupURLResolver.Load(); resolver != nil {
 		return resolver
 	}
-	resolver := NewURLResolver(config.Get())
+	resolver := NewURLResolver(config.GetCurrentServerConfig())
 	if startupURLResolver.CompareAndSwap(nil, resolver) {
 		return resolver
 	}

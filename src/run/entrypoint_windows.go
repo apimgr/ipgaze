@@ -12,7 +12,7 @@ import (
 
 const windowsServiceExitFailure = 1
 
-func runPlatform(ctx context.Context, cfg *Config) error {
+func runPlatform(ctx context.Context, cfg *ServerRuntimeConfig) error {
 	isService, err := svc.IsWindowsService()
 	if err != nil {
 		return fmt.Errorf("detect Windows service context: %w", err)
@@ -27,7 +27,7 @@ func runPlatform(ctx context.Context, cfg *Config) error {
 }
 
 type windowsService struct {
-	cfg *Config
+	cfg *ServerRuntimeConfig
 }
 
 func (s *windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, statuses chan<- svc.Status) (bool, uint32) {

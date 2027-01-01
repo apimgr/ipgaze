@@ -47,7 +47,7 @@ func TestStopRunningService(t *testing.T) {
 					return original()
 				}
 			}
-			err := stopRunningService(StatusInfo{State: tt.state}, stop)
+			err := stopRunningService(SystemServiceStatusInfo{State: tt.state}, stop)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("stopRunningService() error = %v, wantErr %v", err, tt.wantErr)
 			}

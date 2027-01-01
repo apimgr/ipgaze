@@ -548,6 +548,37 @@ func TestEnableSysVinitServiceRequiresSuccessfulFallbackEnable(t *testing.T) {
 	}
 }
 
+func TestRemoveSysVinitAutostartUsesDetectedProvider(t *testing.T) {
+	tests := []struct {
+		name      string
+		updateRC  bool
+		chkconfig bool
+		failures  map[string]error
+		want      []string
+		wantErr   bool
+	}{
+		{name: "Debian provider takes precedence", updateRC: true, chkconfig: true, want: []string{"update-rc.d -f ipgaze remove"}},
+		{name: "RHEL provider", chkconfig: true, want: []string{"chkconfig --del ipgaze"}},
+		{name: "fallback after update-rc.d failure", updateRC: true, chkconfig: true,
+			failures: map[string]error{"update-rc.d -f ipgaze remove": errors.New("not registered")},
+			want:     []string{"update-rc.d -f ipgaze remove", "chkconfig --del ipgaze"}},
+		{name: "no provider", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var calls []string
+			err := removeSysVinitAutostartWith(test.updateRC, test.chkconfig, func(args ...string) error {
+				call := strings.Join(args, " ")
+				calls = append(calls, call)
+				return test.failures[call]
+			})
+			if (err != nil) != test.wantErr || !reflect.DeepEqual(calls, test.want) {
+				t.Fatalf("remove autostart = calls %v, err %v; want calls %v, wantErr %t", calls, err, test.want, test.wantErr)
+			}
+		})
+	}
+}
+
 func TestRefreshRunitDefinitionAtOnlyUpdatesInstalledFiles(t *testing.T) {
 	serviceDir := filepath.Join(t.TempDir(), "sv", appName)
 	if err := refreshRunitDefinitionAt(serviceDir, "/usr/local/bin/ipgaze", "/var/log/apimgr/ipgaze"); err != nil {
@@ -738,7 +769,7 @@ func TestGetBinaryPath_Idempotent(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// NewSystemServiceManager — constructor returns a non-nil *Service
+// NewSystemServiceManager returns a non-nil *SystemServiceManager.
 // ---------------------------------------------------------------------------
 
 func TestNewSystemServiceManager_NotNil(t *testing.T) {
@@ -757,10 +788,10 @@ func TestNewSystemServiceManager_Idempotent(t *testing.T) {
 	}
 }
 
-func TestServiceStatusOutputUsesSelectedLanguage(t *testing.T) {
+func TestSystemServiceStatusOutputUsesSelectedLanguage(t *testing.T) {
 	service := NewSystemServiceManager()
-	service.SetLanguage("fr")
-	output := service.formatStatus(StatusInfo{Installed: true, State: "running", AutoStart: "enabled", PID: "42"})
+	service.SetOutputLanguage("fr")
+	output := service.formatSystemServiceStatus(SystemServiceStatusInfo{Installed: true, State: "running", AutoStart: "enabled", PID: "42"})
 	for _, want := range []string{"État: en cours", "Démarrage automatique: activé", "PID: 42"} {
 		if !strings.Contains(output, want) {
 			t.Errorf("localized status output %q does not contain %q", output, want)

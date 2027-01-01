@@ -546,6 +546,9 @@ func TestBrowserServiceWorkerReplacesPreviousBuildAndRecoversOnline(t *testing.T
 
 	ctx := newBrowserContext(t)
 	watcher := watchPage(t, ctx)
+	if err := chromedp.Run(ctx, network.SetCookie("cookie_consent", url.PathEscape(`{"preferences":true,"analytics":true}`)).WithURL(proxyServer.URL)); err != nil {
+		t.Fatalf("setting consent to isolate the dynamic update banner: %v", err)
+	}
 	emulateInstalledApp(t, ctx, proxyServer.URL, true)
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(proxyServer.URL+"/"),
@@ -571,7 +574,7 @@ func TestBrowserServiceWorkerReplacesPreviousBuildAndRecoversOnline(t *testing.T
 
 	currentCache := "ipgaze-cache-" + currentStamp
 	currentStringsCache := "ipgaze-offline-strings-" + currentStamp
-	waitForBrowserCondition(t, ctx, "installed app update prompt", `document.querySelector('[data-update-banner]') !== null`)
+	waitForBrowserCondition(t, ctx, "installed app update prompt and dock reservation", `document.querySelector('[data-update-banner]') !== null && document.body.classList.contains('has-banner-dock')`)
 	if err := chromedp.Run(ctx, chromedp.Click("[data-update-banner] .btn-primary", chromedp.ByQuery)); err != nil {
 		t.Fatalf("accepting the installed-app worker update: %v", err)
 	}
@@ -598,6 +601,12 @@ func TestBrowserServiceWorkerReplacesPreviousBuildAndRecoversOnline(t *testing.T
 	}
 	if appStamp != currentStamp {
 		t.Errorf("HTML app.js stamp = %q, want current worker stamp %q", appStamp, currentStamp)
+	}
+	var dockReserved bool
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`document.body.classList.contains('has-banner-dock')`, &dockReserved)); err != nil {
+		t.Errorf("checking the cleared update banner reservation: %v", err)
+	} else if dockReserved {
+		t.Error("body retained the banner reservation after the worker update reloaded the page")
 	}
 	watcher.report(t, "service worker update")
 
@@ -657,6 +666,35 @@ func TestBrowserServiceWorkerReplacesPreviousBuildAndRecoversOnline(t *testing.T
 	  return navigator.onLine && location.pathname === '/ip'
 	    && !document.body.innerText.includes('This page could not be loaded');
 	})()`)
+}
+
+func TestBrowserBannerDockDoesNotCoverFooter(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var result struct {
+		Reserved   bool    `json:"reserved"`
+		FooterEdge float64 `json:"footerEdge"`
+		DockEdge   float64 `json:"dockEdge"`
+	}
+	if err := chromedp.Run(ctx,
+		emulation.SetDeviceMetricsOverride(320, 640, 1, false),
+		chromedp.Navigate(baseURL+"/"),
+		chromedp.WaitVisible(".cookie-banner", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+		  window.scrollTo(0, document.documentElement.scrollHeight);
+		  const footer = document.querySelector('.site-footer');
+		  const dock = document.querySelector('.banner-dock');
+		  return {
+		    reserved: document.body.classList.contains('has-banner-dock'),
+		    footerEdge: footer.getBoundingClientRect().bottom,
+		    dockEdge: dock.getBoundingClientRect().top
+		  };
+		})()`, &result),
+	); err != nil {
+		t.Fatalf("checking the footer with the consent banner open: %v", err)
+	}
+	if !result.Reserved || result.FooterEdge > result.DockEdge+1 {
+		t.Errorf("banner dock covers footer: reserved=%v footer-bottom=%.1f dock-top=%.1f", result.Reserved, result.FooterEdge, result.DockEdge)
+	}
 }
 
 func emulateInstalledApp(t *testing.T, ctx context.Context, origin string, installed bool) {
@@ -1256,6 +1294,7 @@ func TestBrowserTextZoomLongValuesAndListStress(t *testing.T) {
 			var result struct {
 				ListCount       int      `json:"listCount"`
 				Overflow        bool     `json:"overflow"`
+				LabelIssues     []string `json:"labelIssues"`
 				FixtureFits     bool     `json:"fixtureFits"`
 				OverflowElement []string `json:"overflowElement"`
 				DocumentWidth   int      `json:"documentWidth"`
@@ -1284,9 +1323,19 @@ func TestBrowserTextZoomLongValuesAndListStress(t *testing.T) {
 				  fixture.querySelector('.copy-value').textContent = '`+strings.Repeat("T", 64)+`';
 				  document.querySelector('main .container').append(fixture);
 				  document.documentElement.style.fontSize = '200%';
+				  const labelIssues = [];
+				  const labels = [...document.querySelectorAll('.form-group-label, .toggle-label, .info-list dt, .data-table th, .stat-label, .tile-label')]
+				    .filter(element => element.getClientRects().length > 0);
+				  for (const label of labels) {
+				    const style = getComputedStyle(label);
+				    const minimum = Math.min(128, label.parentElement.clientWidth);
+				    if (style.wordBreak !== 'normal' || style.overflowWrap !== 'normal') labelIssues.push('label does not wrap only at spaces: ' + label.className);
+				    if (parseFloat(style.minWidth) + 1 < minimum) labelIssues.push('label minimum width is below min(8rem, 100%): ' + label.className);
+				  }
 				  return {
 				    listCount: list.children.length,
 				    overflow: document.documentElement.scrollWidth > window.innerWidth,
+				    labelIssues,
 				    fixtureFits: fixture.getBoundingClientRect().right <= window.innerWidth + 1,
 				    documentWidth: document.documentElement.scrollWidth,
 				    bodyWidth: document.body.scrollWidth,
@@ -1306,6 +1355,9 @@ func TestBrowserTextZoomLongValuesAndListStress(t *testing.T) {
 			}
 			if result.Overflow {
 				t.Errorf("stress content overflows at %dx%d: document=%d body=%d elements=%v header=%s", viewport.width, viewport.height, result.DocumentWidth, result.BodyWidth, result.OverflowElement, result.HeaderChildren)
+			}
+			for _, issue := range result.LabelIssues {
+				t.Errorf("stress labels at %dx%d: %s", viewport.width, viewport.height, issue)
 			}
 			if !result.FixtureFits {
 				t.Errorf("stress values extend past the viewport at %dx%d", viewport.width, viewport.height)
@@ -1849,21 +1901,61 @@ func TestBrowserHealthRuntimeSectionOrder(t *testing.T) {
 	}
 }
 
-func TestBrowserHealthRefreshCountdownPreservesLocaleOrder(t *testing.T) {
+func TestBrowserHealthRefreshCountdownPauseResumePreservesLocaleOrder(t *testing.T) {
 	ctx := newBrowserContext(t)
 	var initial string
-	var updated string
+	var paused string
+	var resumed string
+	var pausedState string
+	var resumeLabel string
+	var resumedState string
+	var pauseLabel string
+	var countdownLive string
+	var countdownHasLive bool
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/server/healthz?lang=zh"),
 		chromedp.WaitVisible("#healthz-auto-refresh", chromedp.ByQuery),
-		chromedp.Text("#healthz-auto-refresh", &initial, chromedp.ByQuery),
+		chromedp.Text("#countdown", &initial, chromedp.ByQuery),
+		chromedp.AttributeValue("#countdown", "aria-live", &countdownLive, &countdownHasLive, chromedp.ByQuery),
+		chromedp.Click("#healthz-refresh-toggle", chromedp.ByQuery),
+		chromedp.AttributeValue("#healthz-refresh-toggle", "aria-pressed", &pausedState, nil, chromedp.ByQuery),
+		chromedp.Text("#healthz-refresh-toggle", &resumeLabel, chromedp.ByQuery),
+		chromedp.Text("#countdown", &paused, chromedp.ByQuery),
 		chromedp.Sleep(1200*time.Millisecond),
-		chromedp.Text("#healthz-auto-refresh", &updated, chromedp.ByQuery),
+		chromedp.Text("#countdown", &paused, chromedp.ByQuery),
+		chromedp.Click("#healthz-refresh-toggle", chromedp.ByQuery),
+		chromedp.AttributeValue("#healthz-refresh-toggle", "aria-pressed", &resumedState, nil, chromedp.ByQuery),
+		chromedp.Text("#healthz-refresh-toggle", &pauseLabel, chromedp.ByQuery),
+		chromedp.Sleep(1200*time.Millisecond),
+		chromedp.Text("#countdown", &resumed, chromedp.ByQuery),
 	); err != nil {
 		t.Fatalf("loading localized health countdown: %v", err)
 	}
-	if initial != "30秒后自动刷新" || updated == initial || !strings.HasSuffix(updated, "秒后自动刷新") {
-		t.Fatalf("localized health countdown initial=%q updated=%q", initial, updated)
+	if initial != "30" || paused != initial || resumed == paused || pausedState != "true" || resumeLabel != "恢复刷新" || resumedState != "false" || pauseLabel != "暂停刷新" || countdownHasLive {
+		t.Fatalf("localized health countdown initial=%q paused=%q resumed=%q paused_state=%q resume_label=%q resumed_state=%q pause_label=%q aria_live=%q has_aria_live=%t", initial, paused, resumed, pausedState, resumeLabel, resumedState, pauseLabel, countdownLive, countdownHasLive)
+	}
+}
+
+func TestBrowserHealthRefreshStartsPausedForReducedMotion(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var pressed string
+	var label string
+	var initial string
+	var updated string
+	if err := chromedp.Run(ctx,
+		emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-reduced-motion", Value: "reduce"}}),
+		chromedp.Navigate(baseURL+"/server/healthz"),
+		chromedp.WaitVisible("#healthz-auto-refresh", chromedp.ByQuery),
+		chromedp.AttributeValue("#healthz-refresh-toggle", "aria-pressed", &pressed, nil, chromedp.ByQuery),
+		chromedp.Text("#healthz-refresh-toggle", &label, chromedp.ByQuery),
+		chromedp.Text("#countdown", &initial, chromedp.ByQuery),
+		chromedp.Sleep(1200*time.Millisecond),
+		chromedp.Text("#countdown", &updated, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("loading health page with reduced motion: %v", err)
+	}
+	if pressed != "true" || label != "Resume refresh" || initial != "30" || updated != initial {
+		t.Fatalf("reduced-motion refresh state pressed=%q label=%q initial=%q updated=%q", pressed, label, initial, updated)
 	}
 }
 

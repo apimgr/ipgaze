@@ -2,7 +2,7 @@ package svcmgr
 
 import "fmt"
 
-func prepareServiceUninstall(status StatusInfo, stop, disable func() error) error {
+func prepareServiceUninstall(status SystemServiceStatusInfo, stop, disable func() error) error {
 	if !status.Installed {
 		return nil
 	}

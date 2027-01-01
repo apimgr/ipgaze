@@ -118,14 +118,15 @@ curl -q -LSsf -o "$DEPLOY_DIR/docker-compose.yml" \
 **Start**:
 ```bash
 cd "$DEPLOY_DIR"
-# Set an unused 64xxx host port here when the default 64580 is occupied.
+# Docker Compose selects an unused host port in the 64xxx range.
+# To choose one explicitly, set IPGAZE_HOST_PORT to an unused 64xxx port.
 # export IPGAZE_HOST_PORT=64231
 docker compose up -d
 ```
 
 **Access**:
 ```bash
-curl -q -LSsf http://172.17.0.1:64580/
+docker compose port ipgaze 80
 ```
 
 **Configuration**: `$DEPLOY_DIR/docker-compose.yml`
@@ -142,7 +143,10 @@ services:
       - './volumes/config:/config:z'
       - './volumes/data:/data:z'
     ports:
-      - '172.17.0.1:${IPGAZE_HOST_PORT:-64580}:80'
+      - target: 80
+        published: "${IPGAZE_HOST_PORT:-64000-64999}"
+        host_ip: 172.17.0.1
+        protocol: tcp
     depends_on:
       ipgaze-cache:
         condition: service_healthy
@@ -166,17 +170,12 @@ networks:
 See `docker/docker-compose.yml` for the full reference file (logging,
 healthchecks, and SMTP/DOMAIN overrides).
 
-#### Docker Run
+#### Standalone Docker Image
 
-```bash
-docker run -d \
-  --name ipgaze \
-  -p 172.17.0.1:64580:80 \
-  -v ipgaze-config:/config \
-  -v ipgaze-data:/data \
-  --restart unless-stopped \
-  ghcr.io/apimgr/ipgaze:latest
-```
+Use the production Compose setup above for free 64xxx host port selection and
+Docker bridge binding. The standalone image listens on container port `80`;
+direct `docker run` deployments require an explicitly selected unused host
+port.
 
 ### Server CLI
 
@@ -231,7 +230,6 @@ banner.
 | `--maintenance security show <tracking-id>` | Show non-identifying metadata for one report |
 | `--maintenance security export <tracking-id> [--output FILE]` | Export the encrypted notification payload without decrypting report content |
 | `--maintenance security update <tracking-id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]` | Update report status, researcher-visible comment, expected disclosure date, severity, or CVE assignment |
-| `--maintenance security adopt-legacy` | Manually rebuild the pre-template security report table before first startup on this binary |
 | `--maintenance token list\|revoke` | List or revoke issued API tokens (operator authorization required) |
 | `--maintenance data export --owner <prefix> [--output FILE]` | Export one owner's data as JSON (`0600` by default) |
 | `--maintenance data delete --owner <prefix> [--yes]` | Delete one owner's data and tokens; type the owner ID to confirm unless `--yes` is supplied |
@@ -239,24 +237,6 @@ banner.
 | `--maintenance email test [--to ADDRESS]` | Send an authenticated SMTP test email; `--dry-run` previews and validates configured templates without sending |
 | `--maintenance tor <status|validate|restart|regenerate|vanity|import-keys>` | Inspect or manage Tor through its loopback-only control channel |
 
-The one-time `security adopt-legacy` command requires a verified database backup,
-operator authorization, and a stopped service. Type `BACKUP VERIFIED` when
-prompted. It maps `encrypted_body` → `body_enc`, `encryption` → `body_alg`,
-`affected_component` → `component`, `credit_preference` → `credit_pref`,
-`maintainer_comment` → `researcher_comment`, `access_token_hash` → `token_hash`,
-and `last_access_day` → `token_last_used`. Statuses map `Received`, `Triaged`,
-`Confirmed`, `Patching`, `Disclosed`, and `Won't Fix` to `received`, `triaged`,
-`confirmed`, `patching`, `disclosed`, and `wont_fix`. Credit choices map
-`real_name` to `name`, `handle` to `handle`, `anonymous` to `anon`, and `no` to
-`no`. The command does not reverse legacy security ID HMACs. MySQL/MariaDB keeps
-the original table with an `_adopted` suffix for manual review and removal.
-Adoption refuses ambiguous legacy/canonical table pairs, unexpected incoming
-foreign keys, unexpected or incomplete legacy schemas, invalid status/credit
-values, unparseable creation dates, and credit names over 100 Unicode
-characters. Prior `enc:v1:` credit values are decoded with the configured
-encryption key; if one cannot be decrypted, adoption stops before the swap.
-Report body ciphertext is copied unchanged. Adoption validates and counts copied rows
-before swapping; a failed pre-swap check leaves the legacy table in place.
 | `--shell --help` | Show shell integration usage and supported shells |
 | `--shell completions [SHELL]` | Print completions for bash, zsh, fish, PowerShell, and pwsh; sh, dash, and ksh return a usage error because they have no programmable completion |
 | `--shell init [SHELL]` | Print the shell init snippet |
@@ -274,13 +254,25 @@ base; restoring it applies both archives. Hourly incrementals are optional and
 disabled by default. See [backup configuration](docs/configuration.md#backups)
 for retention and restore details.
 
-Backup copies of `secrets.yml` blank `server.token` and
+Backup copies of `secrets.yml` blank `server.operator_token` and
 `backup.encryption.password`. Restore preserves the target machine's operator
 token.
 
+### Startup reset for breaking configuration changes
+
+Some builds enable a one-time reset for installations older than the build's
+reset cutoff. On the first server start after that cutoff, the application
+database tables, application cache keys, app-owned data, backup, cache and log
+files, and all configuration except database connection settings are removed.
+The reset keeps `server.yml` and `secrets.yml` with only the database connection
+settings, the SSL, Tor and I2P directories, and the audit log and its integrity
+files. Configured data, cache, log, database and backup paths outside the
+application-owned directories are left untouched. There is no backup to restore
+after this reset; operators must reconfigure the installation.
+
 ## Client
 
-**ipgaze-cli** is the companion terminal client — a scriptable CLI with an interactive TUI mode, built from the same source tree and versioned alongside the server (`make build` produces both binaries).
+**ipgaze-cli** is the companion client — a scriptable CLI with interactive GUI and TUI modes, built from the same source tree and versioned alongside the server (`make build` produces both binaries).
 
 ### Installation
 
@@ -291,9 +283,9 @@ chmod +x ipgaze-cli
 sudo mv ipgaze-cli /usr/local/bin/
 ```
 
-The default release CLI is statically linked and supports the TUI. Separate
-`ipgaze-cli-gui-*` artifacts are optional desktop builds; they are dynamically
-linked, and Linux builds require the loader used by their toolchain.
+The release CLI is a single statically linked binary with GUI, TUI, and command
+line modes. Linux GUI rendering uses pure-Go X11 or Wayland and the CPU renderer;
+macOS and Windows use the native gogpu window backend. BSD builds omit GUI mode.
 
 ### Usage
 
@@ -324,7 +316,7 @@ ipgaze-cli --update check
 ipgaze-cli --update yes
 ```
 
-Running `ipgaze-cli` with no command launches the GUI when the GUI build and a local display are available, or the TUI in an interactive terminal. A forced TUI mode requires a usable terminal and reports an error for `TERM=dumb`. In a non-interactive session without a command, it prints usage and exits with code 2; configure `server.primary` in `cli.yml` or provide a command. Commands continue to work in headless sessions.
+Running `ipgaze-cli` with no command launches the GUI when a supported local display is available, or the TUI in an interactive terminal. A forced GUI mode reports an unavailable-mode error on BSD. A forced TUI mode requires a usable terminal and reports an error for `TERM=dumb`. In a non-interactive session without a command, it prints usage and exits with code 2; configure `server.primary` in `cli.yml` or provide a command. Commands continue to work in headless sessions.
 The TUI and GUI show the actual client binary name, version, and resolved server URL in their interface title; one-shot CLI commands print only their result.
 
 ### Configuration
@@ -344,7 +336,7 @@ The CLI uses ipgaze's public lookup API without a token. Port reachability
 checks use `GET /api/v1/port/{port}`. A token is needed for MCP access or
 protected server operations: owner or linked tokens identify the caller, while
 the operator token authorizes operator-only operations.
-On `/server/preferences/tokens`, an operator can restore `server.token` into
+On `/server/preferences/tokens`, an operator can restore `server.operator_token` into
 the HttpOnly owner cookie and manage scoped linked tokens for the system owner.
 The operator primary remains masked and cannot be revealed, rotated, or revoked
 from that page.
@@ -372,7 +364,6 @@ the flag takes precedence over the environment variable.
 ```yaml
 server:
   port: "64123"
-  fqdn: "ip.example.com"
   address: "[::]"
   mode: production
 
@@ -382,15 +373,18 @@ geoip:
   unknown_behavior: allow
   tor_behavior: allow
 
-log:
+logging:
   level: warn
 
 cache:
-  type: memory
-  ttl: 1h
+  dir: "{cache_dir}"
+
+db:
+  cache:
+    type: memory
 
 ssl:
-  enabled: false
+  enabled: auto
   cert: ""
   key: ""
   min_version: TLS1.2
@@ -416,7 +410,7 @@ I2P environment variables seed configuration once; credentials are stored in
 | `db.*` | Database driver, URL, remote mirror, and pool |
 | `geoip.*`, `data.*` | Lookup policy and datasets |
 | `limit.*`, `cache.*` | Request limits, timeouts, and cache |
-| `log.*`, `metrics.*` | Logging, Loki, and Prometheus metrics |
+| `logging.*`, `metric.*` | Logging, Loki, and Prometheus metrics |
 | `ssl.*`, `web.*`, `proxy.*` | TLS, browser security, CORS, and proxy trust |
 | `tor.*`, `i2p.*` | Optional overlay services and publication |
 
@@ -644,27 +638,16 @@ make build
 #### Development Flags
 
 ```bash
-# Run the development image on the Docker bridge
-docker run --rm -p 172.17.0.1:64580:80 \
-  ghcr.io/apimgr/ipgaze:devel
-
-# With custom directories
-docker run --rm -p 172.17.0.1:64580:80 \
-  -v ipgaze-config:/config -v ipgaze-data:/data \
-  ghcr.io/apimgr/ipgaze:devel
+# The development Compose file binds to all interfaces and enables debug endpoints.
+docker compose -f docker/docker-compose.dev.yml up -d
+docker compose -f docker/docker-compose.dev.yml port ipgaze 80
 ```
 
 #### Debug Features
 
 ```bash
-# Enable debug mode (unlocks /debug/*, /debug/pprof/*, /debug/vars)
-docker run --rm -p 172.17.0.1:64580:80 -e MODE=debug -e DEBUG=true \
-  ghcr.io/apimgr/ipgaze:devel
-
-# Access profiler
-curl -q -LSsf http://localhost:64580/debug/pprof/
-docker run --rm --network host casjaysdev/go:latest \
-  go tool pprof -http=:8081 http://127.0.0.1:64580/debug/pprof/heap
+# The development Compose file sets DEBUG=true; get its published address with:
+docker compose -f docker/docker-compose.dev.yml port ipgaze 80
 ```
 
 ### CI/CD

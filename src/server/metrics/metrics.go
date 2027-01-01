@@ -83,7 +83,7 @@ func classifyDBStatement(query string) (string, string) {
 
 func isKnownDBTable(table string) bool {
 	switch strings.ToLower(table) {
-	case "rate_limits", "audit_log", "scheduler_tasks", "scheduler_history", "backups", "api_tokens", "app_secrets", "pgp_keypairs", "security_pgp_key_metadata", "ip_blocks", "security_reports", "captcha_challenges":
+	case "rate_limits", "audit_log", "server_state", "scheduler_tasks", "scheduler_history", "update_check_state", "backups", "owners", "api_tokens", "token_view_nonces", "app_secrets", "pgp_keypairs", "security_pgp_key_metadata", "ip_blocks", "security_reports", "security_thanks", "captcha_challenges":
 		return true
 	default:
 		return false

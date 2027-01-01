@@ -8,6 +8,18 @@ import (
 	"testing"
 )
 
+func nonCommentLines(source string) int {
+	count := 0
+	for _, line := range strings.Split(source, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "*/") {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
 func TestTemplateFuncMap_LocationMapTile(t *testing.T) {
 	fn, ok := templateFuncMap("stamp")["locationMapTileURL"].(func(float64, float64) string)
 	if !ok {
@@ -276,24 +288,12 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		"window.setTimeout(function() { controller.abort(); }, 30000)",
 		"fetch(input, { ...init, signal: controller.signal })",
 		"await response.clone().arrayBuffer();",
-		"response.headers.get('X-Build')",
-		"form[data-build-dirty=\"true\"]",
-		"showBuildUpdateNotification()",
-		"title: root.dataset.offlineTitle",
-		"heading: root.dataset.offlineTitle",
-		"message: root.dataset.offlineMessage",
 		"document.title = strings.title;",
 		"heading.textContent = strings.heading;",
 		"message.textContent = strings.message;",
 		"document.querySelector('#main-content')",
 		"main.replaceChildren()",
 		"main.appendChild(content)",
-		"var offlineStringsCache = 'ipgaze-offline-strings-' + (APP_BUILD_STAMP || 'current');",
-		"if (navigator.onLine === false) { showOfflineIndicator(); }",
-		"storeOfflineStrings();",
-		"caches.open(offlineStringsCache)",
-		"cache.put(appURL('/offline-strings.json'",
-		"navigator.serviceWorker.register(appURL('/sw.js')",
 		"await removeServiceWorkers();",
 		"return registration.scope === scopeURL;",
 		"return name.startsWith('ipgaze-');",
@@ -301,6 +301,59 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		if !strings.Contains(string(appJS), required) {
 			t.Errorf("browser asset behavior is missing %q", required)
 		}
+	}
+	pwaJS, err := staticFS.ReadFile("static/js/components/pwa.js")
+	if err != nil {
+		t.Fatalf("read embedded PWA JavaScript: %v", err)
+	}
+	for _, required := range []string{
+		"document.addEventListener('app:fetch-response'",
+		"response.headers.get('X-Build')",
+		"form[data-build-dirty=\"true\"]",
+		"showBuildUpdateNotification()",
+		"title: offlineRoot.dataset.offlineTitle",
+		"heading: offlineRoot.dataset.offlineTitle",
+		"message: offlineRoot.dataset.offlineMessage",
+		"var offlineStringsCache = 'ipgaze-offline-strings-' + (APP_BUILD_STAMP || 'current');",
+		"if (navigator.onLine === false) { showOfflineIndicator(); }",
+		"storeOfflineStrings();",
+		"caches.open(offlineStringsCache)",
+		"cache.put(appURL('/offline-strings.json'",
+		"navigator.serviceWorker.register(appURL('/sw.js')",
+		"function syncBannerDockReservation(dock)",
+		"dock.children.length > 0",
+	} {
+		if !strings.Contains(string(pwaJS), required) {
+			t.Errorf("PWA asset behavior is missing %q", required)
+		}
+	}
+	if got := nonCommentLines(string(appJS)); got > 600 {
+		t.Errorf("shared app.js has %d non-blank non-comment lines, above 600", got)
+	}
+	if got := nonCommentLines(string(pwaJS)); got > 300 {
+		t.Errorf("scoped pwa.js has %d non-blank non-comment lines, above 300", got)
+	}
+	scriptsPartial, err := templateFS.ReadFile("template/partial/scripts.tmpl")
+	if err != nil {
+		t.Fatalf("read shared scripts partial: %v", err)
+	}
+	if !strings.Contains(string(scriptsPartial), `{{template "component/pwa" .}}`) {
+		t.Error("shared scripts partial does not request the PWA component script")
+	}
+	pwaTemplate, err := templateFS.ReadFile("template/component/pwa.tmpl")
+	if err != nil {
+		t.Fatalf("read PWA component template: %v", err)
+	}
+	if !strings.Contains(string(pwaTemplate), `src="{{ asset "/static/js/components/pwa.js" }}" defer`) {
+		t.Error("PWA component must request its cache-busted external scoped script")
+	}
+	baseTemplate, err := templateFS.ReadFile("template/layout/base.tmpl")
+	if err != nil {
+		t.Fatalf("read shared base template: %v", err)
+	}
+	if !strings.Contains(string(baseTemplate), `if .ReserveBannerSpace`) ||
+		!strings.Contains(string(baseTemplate), `class="banner-dock{{if .ReserveBannerSpace}} has-banner-dock`) {
+		t.Error("base template must reserve space when it renders the consent banner in the dock")
 	}
 	docsJS, err := staticFS.ReadFile("static/js/docs-graphql.js")
 	if err != nil {
@@ -323,12 +376,17 @@ func TestRequiredServerPageContracts(t *testing.T) {
 			t.Errorf("homepage JavaScript is missing scoped behavior %q", required)
 		}
 	}
-	healthJS, err := staticFS.ReadFile("static/js/pages/healthz.js")
+	healthTemplate, err := templateFS.ReadFile("template/page/healthz.tmpl")
 	if err != nil {
-		t.Fatalf("read embedded health page JavaScript: %v", err)
+		t.Fatalf("read health page template: %v", err)
 	}
-	if !strings.Contains(string(healthJS), "function mountHealthCountdown()") {
-		t.Error("health page JavaScript is missing its scoped countdown")
+	if !strings.Contains(string(appJS), "function initHealthRefresh()") || !strings.Contains(string(appJS), "prefers-reduced-motion: reduce") {
+		t.Error("shared app JavaScript is missing the accessible health refresh enhancement")
+	}
+	for _, required := range []string{"id=\"countdown\"", "id=\"healthz-refresh-toggle\"", "data-pause-label=", "data-resume-label="} {
+		if !strings.Contains(string(healthTemplate), required) {
+			t.Errorf("health page template is missing refresh control %q", required)
+		}
 	}
 	if strings.Contains(string(appJS), "document.body.replaceWith(body)") {
 		t.Error("boot recovery must preserve the shared page chrome")
@@ -390,7 +448,7 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 		t.Fatalf("read public header template: %v", err)
 	}
 	headerText := string(header)
-	headerParts := []string{`class="site-brand"`, `class="site-brand-logo"`, `<nav id="navigation" class="nav-links"`, `class="site-header-actions"`}
+	headerParts := []string{`class="site-brand"`, `<nav id="navigation" class="nav-links"`, `class="site-header-actions"`}
 	last := -1
 	for _, part := range headerParts {
 		at := strings.Index(headerText, part)

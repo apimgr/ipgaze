@@ -84,6 +84,10 @@ type compressionResponseWriter struct {
 	br       *brotli.Writer
 }
 
+func (w *compressionResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 func (w *compressionResponseWriter) decide() {
 	if w.decided {
 		return
@@ -190,25 +194,21 @@ func selectContentEncoding(r *http.Request) string {
 	return ""
 }
 
-// CompressionMiddleware gzip-encodes responses whose Content-Type is in
-// server.compression.types, per AI.md PART 12. Disabled outright when the
-// config toggle is off, no types are configured, or the client sent no
-// Accept-Encoding: gzip.
+// CompressionMiddleware compresses supported response types at the configured
+// level, with level 0 disabling compression per AI.md PART 12.
 func CompressionMiddleware(cfg config.CompressionConfig) func(http.Handler) http.Handler {
-	types := make(map[string]bool, len(cfg.Types))
-	for _, t := range cfg.Types {
-		if t = strings.TrimSpace(strings.ToLower(t)); t != "" {
-			types[t] = true
-		}
+	types := map[string]bool{
+		"text/html": true, "text/css": true, "text/javascript": true,
+		"application/json": true, "application/xml": true, "text/plain": true,
 	}
 	level := cfg.Level
-	if level < 1 || level > 9 {
-		level = gzip.DefaultCompression
+	if level < 0 || level > 9 {
+		level = 5
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			encoding := selectContentEncoding(r)
-			if !cfg.Enabled || len(types) == 0 || encoding == "" {
+			if level == 0 || encoding == "" {
 				next.ServeHTTP(w, r)
 				return
 			}

@@ -28,20 +28,20 @@ later starts.
 
 See the [Configuration](configuration.md) reference for all available settings.
 
-Database tables and schema updates are applied automatically at startup.
-Updates are idempotent and preserve existing rows. If a schema update cannot
-proceed, ipgaze keeps the database intact, starts in maintenance mode, and
-retries database initialization through its recovery checks. Review the server
-log entry naming the failed migration before restarting.
+Database tables and allowed post-cutoff columns are applied automatically at
+startup. Schema setup is idempotent. If a schema update cannot proceed, ipgaze
+keeps the database intact, starts in maintenance mode, and retries database
+initialization through its recovery checks. Review the server log entry naming
+the failed schema statement before restarting.
 
-## server.token
+## server.operator_token
 
 On first run, ipgaze auto-generates an `adm_` operator token and writes it to
 `secrets.yml`:
 
 ```yaml
 server:
-  token: <shown-once-value>
+  operator_token: <shown-once-value>
 ```
 
 This is the server-wide operator credential for protected operator operations.
@@ -91,7 +91,7 @@ an invalid override is reported and the embedded default remains active.
 ## Token Management (CLI)
 
 The maintenance token commands support listing and revoking issued API tokens
-by prefix. They do not rotate `server.token`. Owner tokens are issued by
+by prefix. They do not rotate `server.operator_token`. Owner tokens are issued by
 visitors; linked tokens can be created, revealed, rotated, renamed, expired,
 and revoked from the tokens page. Token-management API mirrors require the
 primary owner Bearer token.
@@ -107,6 +107,9 @@ The service manager is detected automatically. With `sudo`, installation
 creates a system service. Without elevation, Linux systemd and macOS launchd
 create a service for the current user. Linux installations can also use
 OpenRC, runit, SysVinit, or s6; BSD uses rc.d.
+Without elevation, Windows creates a Task Scheduler task that starts the
+server at the current user's logon. Linux OpenRC, runit, s6, and SysVinit,
+and BSD rc.d have no per-user service manager and report manual-start guidance.
 Incus/LXC system containers running systemd or OpenRC use system-service mode;
 the server starts with the privileges needed for setup, then drops to its
 dedicated service account.

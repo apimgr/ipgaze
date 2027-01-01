@@ -128,6 +128,20 @@ func TestClassifyDBStatementStripsRemoteTablePrefix(t *testing.T) {
 	}
 }
 
+func TestClassifyDBStatementRecognizesEveryApplicationTable(t *testing.T) {
+	for _, table := range []string{
+		"rate_limits", "audit_log", "server_state", "scheduler_tasks", "scheduler_history",
+		"update_check_state", "backups", "owners", "api_tokens", "token_view_nonces",
+		"app_secrets", "pgp_keypairs", "ip_blocks", "security_reports",
+		"security_pgp_key_metadata", "security_thanks", "captcha_challenges",
+	} {
+		operation, got := classifyDBStatement("SELECT id FROM srv_" + table)
+		if operation != "select" || got != table {
+			t.Errorf("classifyDBStatement for %s = %q, %q; want select, %s", table, operation, got, table)
+		}
+	}
+}
+
 // TestHTTPResponseSize verifies observations are accepted without panicking.
 func TestHTTPResponseSize(t *testing.T) {
 	HTTPResponseSize.With(map[string]string{

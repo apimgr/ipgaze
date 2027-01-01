@@ -104,6 +104,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -504,6 +509,11 @@
                     "stats"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -532,6 +542,289 @@
           "200": {
             "description": "Server health status",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "build": {
+                      "type": "object",
+                      "properties": {
+                        "commit": {
+                          "type": "string"
+                        },
+                        "date": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "commit",
+                        "date"
+                      ]
+                    },
+                    "checks": {
+                      "type": "object",
+                      "properties": {
+                        "cache": {
+                          "type": "string"
+                        },
+                        "database": {
+                          "type": "string"
+                        },
+                        "disk": {
+                          "type": "string"
+                        },
+                        "i2p": {
+                          "type": "string"
+                        },
+                        "scheduler": {
+                          "type": "string"
+                        },
+                        "tor": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "database",
+                        "cache",
+                        "disk",
+                        "scheduler"
+                      ]
+                    },
+                    "db_locality": {
+                      "type": "string"
+                    },
+                    "db_type": {
+                      "type": "string"
+                    },
+                    "degraded_reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "features": {
+                      "type": "object",
+                      "properties": {
+                        "cache": {
+                          "type": "object",
+                          "properties": {
+                            "fallback": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "fallback"
+                          ]
+                        },
+                        "database": {
+                          "type": "object",
+                          "properties": {
+                            "fallback": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "fallback"
+                          ]
+                        },
+                        "geoip": {
+                          "type": "string"
+                        },
+                        "i2p": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "hostname": {
+                              "type": "string"
+                            },
+                            "provider": {
+                              "type": "string"
+                            },
+                            "running": {
+                              "type": "boolean"
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "running",
+                            "state",
+                            "status",
+                            "hostname",
+                            "provider"
+                          ]
+                        },
+                        "tor": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "hostname": {
+                              "type": "string"
+                            },
+                            "running": {
+                              "type": "boolean"
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "running",
+                            "state",
+                            "status",
+                            "hostname"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "tor",
+                        "i2p",
+                        "geoip",
+                        "cache"
+                      ]
+                    },
+                    "go_version": {
+                      "type": "string"
+                    },
+                    "maintenance": {
+                      "type": "object",
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "self_healing": {
+                          "type": "object",
+                          "properties": {
+                            "attempts": {
+                              "type": "integer"
+                            },
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "exhausted": {
+                              "type": "boolean"
+                            },
+                            "last_attempt": {
+                              "type": "string"
+                            },
+                            "next_attempt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "exhausted",
+                            "attempts"
+                          ]
+                        },
+                        "since": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "reason",
+                        "message",
+                        "since",
+                        "self_healing"
+                      ]
+                    },
+                    "mode": {
+                      "type": "string"
+                    },
+                    "pending_restart": {
+                      "type": "boolean"
+                    },
+                    "project": {
+                      "type": "object",
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "tagline": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "tagline",
+                        "description"
+                      ]
+                    },
+                    "restart_reason": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "stats": {
+                      "type": "object",
+                      "properties": {
+                        "active_connections": {
+                          "type": "integer"
+                        },
+                        "requests_24h": {
+                          "type": "integer"
+                        },
+                        "requests_total": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "requests_total",
+                        "requests_24h",
+                        "active_connections"
+                      ]
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "uptime": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "project",
+                    "status",
+                    "version",
+                    "go_version",
+                    "build",
+                    "uptime",
+                    "mode",
+                    "db_type",
+                    "db_locality",
+                    "timestamp",
+                    "features",
+                    "checks",
+                    "stats"
+                  ]
+                }
+              },
               "text/plain": {
                 "schema": {
                   "type": "string",
@@ -584,7 +877,7 @@
       "get": {
         "operationId": "apiSwagger",
         "summary": "OpenAPI document",
-        "description": "Returns this OpenAPI 3.0 document as JSON unconditionally, without content negotiation.",
+        "description": "Returns this OpenAPI 3.0 document as JSON or plain text according to the Accept header.",
         "tags": [
           "Documentation"
         ],
@@ -595,6 +888,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -689,6 +987,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -751,6 +1054,11 @@
                     "asn_org"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -812,6 +1120,11 @@
           "200": {
             "description": "Binary file stream",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              },
               "application/octet-stream": {
                 "schema": {
                   "type": "string"
@@ -855,6 +1168,11 @@
                   "required": [
                     "coordinates"
                   ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -917,6 +1235,11 @@
                   "required": [
                     "country_iso"
                   ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -1105,6 +1428,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -1261,6 +1589,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -1391,6 +1724,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -1452,6 +1790,11 @@
                     "ok",
                     "data"
                   ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -1553,6 +1896,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -1574,6 +1922,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -1612,6 +1965,11 @@
                 "schema": {
                   "type": "object"
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -1642,6 +2000,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -1722,6 +2085,11 @@
                     "ok",
                     "data"
                   ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2123,6 +2491,11 @@
                     "stats"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -2151,6 +2524,12 @@
           "200": {
             "description": "Server health status",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "example": "healthy"
+                }
+              },
               "text/plain": {
                 "schema": {
                   "type": "string",
@@ -2230,6 +2609,11 @@
                     "ok",
                     "data"
                   ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2361,6 +2745,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/PreferencesResponse"
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -2392,6 +2781,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/PreferencesResponse"
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -2413,6 +2807,11 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PreferencesExportResponse"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2470,6 +2869,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/PreferencesResponse"
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -2491,6 +2895,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2516,6 +2925,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2543,6 +2957,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2593,6 +3012,11 @@
                 "schema": {
                   "type": "object"
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -2620,6 +3044,11 @@
                 "schema": {
                   "type": "object"
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -2646,6 +3075,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2684,6 +3118,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2740,6 +3179,11 @@
                 "schema": {
                   "type": "object"
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -2778,6 +3222,11 @@
                 "schema": {
                   "type": "object"
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -2815,6 +3264,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -3028,6 +3482,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -3143,6 +3602,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -3206,6 +3670,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -3262,6 +3731,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -3272,7 +3746,7 @@
       "get": {
         "operationId": "v1Swagger",
         "summary": "OpenAPI document (API v1)",
-        "description": "Returns this OpenAPI 3.0 document as JSON from the versioned API path.",
+        "description": "Returns this OpenAPI 3.0 document as JSON or plain text according to the Accept header.",
         "tags": [
           "API v1"
         ],
@@ -3283,6 +3757,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -3353,6 +3832,11 @@
                     "data"
                   ]
                 }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -3402,6 +3886,11 @@
                     "ok",
                     "data"
                   ]
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }

@@ -114,7 +114,7 @@ func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir st
 	if err := os.Chmod(path, 0o600); err != nil {
 		slog.Warn("could not repair SQLite cache file mode; using target as-is", "path", path, "error", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), migrationTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), databaseOperationTimeout)
 	defer cancel()
 	if err := EnsureSchemaContext(ctx, cache); err != nil {
 		return nil, errorsJoinClose(fmt.Errorf("apply cache schema: %w", err), cache)
@@ -123,14 +123,8 @@ func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir st
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
 			return fmt.Errorf("create cache metadata: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cache_state (id INTEGER PRIMARY KEY CHECK(id=1), dirty INTEGER NOT NULL)`); err != nil {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cache_state (id INTEGER PRIMARY KEY CHECK(id=1), dirty INTEGER NOT NULL, offline INTEGER NOT NULL DEFAULT 0, suppress_journal INTEGER NOT NULL DEFAULT 0)`); err != nil {
 			return fmt.Errorf("create cache state: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE cache_state ADD COLUMN offline INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-			return fmt.Errorf("add cache offline state: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE cache_state ADD COLUMN suppress_journal INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-			return fmt.Errorf("add cache journal suppression state: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO cache_state(id,dirty) VALUES(1,1) ON CONFLICT(id) DO NOTHING`); err != nil {
 			return fmt.Errorf("initialize cache state: %w", err)

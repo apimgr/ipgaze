@@ -364,6 +364,7 @@ func TestResolveToken_Priority(t *testing.T) {
 	cfg := &setup.CLIConfig{Auth: setup.AuthConfig{Token: "cfg-token", TokenFile: cfgFile}}
 
 	t.Setenv("IPGAZE_TOKEN", "env-token")
+	t.Setenv("TOKEN", "generic-env-token")
 
 	if got := resolveToken("flag-token", flagFile, cfg, "en"); got != "flag-token" {
 		t.Errorf("--token must win, got %q", got)
@@ -376,6 +377,10 @@ func TestResolveToken_Priority(t *testing.T) {
 	}
 
 	t.Setenv("IPGAZE_TOKEN", "")
+	if got := resolveToken("", "", cfg, "en"); got != "generic-env-token" {
+		t.Errorf("TOKEN must follow IPGAZE_TOKEN and beat auth.token, got %q", got)
+	}
+	t.Setenv("TOKEN", "")
 	if got := resolveToken("", "", cfg, "en"); got != "cfg-token" {
 		t.Errorf("auth.token must be used, got %q", got)
 	}

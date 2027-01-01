@@ -88,6 +88,31 @@ func TestFailedDailyBackupDoesNotAdvanceFallbackLocationState(t *testing.T) {
 	}
 }
 
+func TestFailedManualBackupDoesNotMarkBackupDirectoryUsed(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	fallback := filepath.Join(dataDir, "backup")
+	statePath := filepath.Join(dataDir, "backup.state")
+	locations, err := loadBackupLocations(filepath.Join(root, "primary"), dataDir, statePath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveErr := errors.New("simulated archive creation failure")
+	err = runManualBackupAndRecordLocation(
+		func() error { return archiveErr },
+		func() error { return locations.recordSuccess(fallback) },
+	)
+	if !errors.Is(err, archiveErr) {
+		t.Fatalf("manual backup error = %v, want %v", err, archiveErr)
+	}
+	if _, err := os.Lstat(filepath.Join(fallback, ".ipgaze-backup")); !os.IsNotExist(err) {
+		t.Fatalf("fallback marker after failed manual backup: err=%v, want absent", err)
+	}
+	if _, err := os.Lstat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("backup.state after failed manual backup: err=%v, want absent", err)
+	}
+}
+
 func TestBackupLocationStatePersistsPrimaryAndUsedMarkers(t *testing.T) {
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")

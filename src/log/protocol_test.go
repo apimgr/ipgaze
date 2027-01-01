@@ -40,9 +40,9 @@ func TestWriteSMTPDeliveryRedactsTransactionDetails(t *testing.T) {
 
 func TestNewManagerRejectsUnsafeOrConflictingProtocolFiles(t *testing.T) {
 	for name, filename := range map[string]string{
-		"path separator": "../maillog",
+		"path separator":         "../maillog",
 		"windows path separator": `C:\\logs\\maillog`,
-		"existing stream": "server.log",
+		"existing stream":        "server.log",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := DefaultConfig()

@@ -1251,7 +1251,8 @@ func TestEnsureTorDirs_UnwritableParent_ReturnsError(t *testing.T) {
 	if err := os.Chmod(base, 0o500); err != nil {
 		t.Fatalf("Chmod: %v", err)
 	}
-	defer os.Chmod(base, 0o700) //nolint:errcheck
+	//nolint:errcheck
+	defer os.Chmod(base, 0o700)
 
 	err := ensureTorDirs(filepath.Join(base, "config"), filepath.Join(base, "data"))
 	if err == nil {
@@ -1372,7 +1373,8 @@ func TestUpdateTorrc_UnwritableParent_ReturnsError(t *testing.T) {
 	if err := os.Chmod(base, 0o500); err != nil {
 		t.Fatalf("Chmod: %v", err)
 	}
-	defer os.Chmod(base, 0o700) //nolint:errcheck
+	//nolint:errcheck
+	defer os.Chmod(base, 0o700)
 
 	path := filepath.Join(base, "nested", "torrc")
 	err := updateTorrc(path, []byte("test"))
@@ -1490,7 +1492,8 @@ func TestStartDedicated_FailsWhenDirsUnwritable(t *testing.T) {
 	if err := os.Chmod(base, 0o500); err != nil {
 		t.Fatalf("Chmod: %v", err)
 	}
-	defer os.Chmod(base, 0o700) //nolint:errcheck
+	//nolint:errcheck
+	defer os.Chmod(base, 0o700)
 
 	cfg := TorServiceConfig{
 		ConfigDir:   filepath.Join(base, "config"),

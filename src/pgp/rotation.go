@@ -298,47 +298,6 @@ func ReadRotationMetadata(store *dbstore.Store) (RotationMetadata, bool, error) 
 	return metadata, true, nil
 }
 
-// AdoptPublicKeyMetadata records an existing active key if its metadata row is
-// missing, preserving the key's self-signed creation and expiry values.
-func AdoptPublicKeyMetadata(store *dbstore.Store, configDir string) error {
-	if _, found, err := ReadRotationMetadata(store); err != nil || found {
-		return err
-	}
-	publicArmor, err := LoadPublic(configDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("pgp: read public key for metadata adoption: %w", err)
-	}
-	entity, err := ParsePublic(publicArmor)
-	if err != nil {
-		return err
-	}
-	// Previous releases generated v6 keys whose 64-character fingerprint
-	// cannot fit the canonical v4 metadata column; startup rotates them first.
-	if len(Fingerprint(entity)) == 64 {
-		return nil
-	}
-	createdAt, expiresAt, err := PublicKeyTimes(entity)
-	if err != nil {
-		return err
-	}
-	if expiresAt.IsZero() {
-		return errors.New("pgp: active public key has no expiry")
-	}
-	if record, recordErr := ActiveRecord(store); recordErr != nil {
-		return recordErr
-	} else if record != nil && record.Fingerprint == Fingerprint(entity) {
-		createdAt, expiresAt = record.CreatedAt, record.ExpiresAt
-	}
-	_, err = store.Exec(`INSERT INTO security_pgp_key_metadata (id, fingerprint, created_at, expires_at, last_rotated_at, keyservers_published, revoked) VALUES (1, ?, ?, ?, NULL, '[]', FALSE)`, Fingerprint(entity), createdAt.UTC(), expiresAt.UTC())
-	if err != nil {
-		return fmt.Errorf("pgp: adopt active key metadata: %w", err)
-	}
-	return nil
-}
-
 func finalizeRotationFiles(configDir string, metadata RotationMetadata, installationSecret []byte) error {
 	dir := filepath.Join(configDir, SecurityDirName)
 	stagedPublicPath := filepath.Join(dir, stagedPublicKeyFile)

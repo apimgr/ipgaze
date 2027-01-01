@@ -495,15 +495,24 @@ func TestAuditMCPToolCallLabelsSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
-	var event applog.AuditEvent
+	var event struct {
+		Metadata struct {
+			EventCode string `json:"event_code"`
+		} `json:"metadata"`
+		Unmapped struct {
+			Source  string         `json:"source"`
+			Details map[string]any `json:"details"`
+		} `json:"unmapped"`
+		SrcEndpoint map[string]string `json:"src_endpoint"`
+	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &event); err != nil {
 		t.Fatalf("decode audit event: %v", err)
 	}
-	if event.Source != "mcp" || event.Event != "api.request" || event.Actor.IP != "192.0.2.8" {
-		t.Errorf("audit event source/event/actor = %q/%q/%q", event.Source, event.Event, event.Actor.IP)
+	if event.Unmapped.Source != "mcp" || event.Metadata.EventCode != "api.request" || event.SrcEndpoint["ip"] != "" {
+		t.Errorf("audit event source/event/client address = %q/%q/%q", event.Unmapped.Source, event.Metadata.EventCode, event.SrcEndpoint["ip"])
 	}
-	if event.Details["tool"] != "lookup_ip" || event.Details["route"] != "/api/v1/ip/{ip}" {
-		t.Errorf("audit event details = %#v", event.Details)
+	if event.Unmapped.Details["tool"] != "lookup_ip" || event.Unmapped.Details["route"] != "/api/v1/ip/{ip}" {
+		t.Errorf("audit event details = %#v", event.Unmapped.Details)
 	}
 }
 

@@ -1,5 +1,3 @@
-//go:build gui && (linux || darwin || windows)
-
 package gui
 
 import (
@@ -16,14 +14,13 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/client/api"
+	"github.com/apimgr/ipgaze/src/client/updater"
 	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/httpretry"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/gogpu/gg"
-	_ "github.com/gogpu/gg/gpu"
-	"github.com/gogpu/gg/integration/ggcanvas"
-	"github.com/gogpu/gogpu"
+	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/ui/app"
 	"github.com/gogpu/ui/core/button"
 	"github.com/gogpu/ui/core/dialog"
@@ -35,17 +32,25 @@ import (
 	"github.com/gogpu/ui/widget"
 )
 
+type guiWindow interface {
+	gpucontext.WindowProvider
+	gpucontext.PlatformProvider
+	gpucontext.EventSource
+	Run(func(*gg.Context, int, int)) error
+	Close()
+}
+
 // IsGUIAvailable reports whether this binary supports GUI and the current
 // invocation has a local display rather than an SSH or Mosh session.
 func IsGUIAvailable() bool {
 	env := display.DetectDisplayEnv()
-	return env.HasDisplay && !env.IsSSH && !env.IsMosh
+	return guiBackendAvailable() && env.HasDisplay && !env.IsSSH && !env.IsMosh
 }
 
 // ViewInventory lists the server-facing commands represented by GUI screens,
 // in the same order as the CLI help output.
 func ViewInventory() []string {
-	return []string{"lookup", "port-check"}
+	return []string{"lookup", "port-check", "owner-tokens", "update-check", "update-install"}
 }
 
 func clientIdentityTitle(binaryName, version, serverURL, locale string) (string, string, string) {
@@ -73,10 +78,31 @@ func newLocalizedRequest(method, requestURL, locale, userAgent, token string) (*
 	return req, nil
 }
 
+func updateCheckMessage(locale, binaryName string, result *updater.CheckResult, err error) string {
+	if err != nil {
+		return guiErrorMessage(err)
+	}
+	if result.NeedsUpdate() {
+		return i18n.TranslateFormat(locale, "client.update_available", "current", result.Current, "available", result.Available)
+	}
+	if result.BelowMin {
+		return i18n.TranslateFormat(locale, "client.err_cli_too_old", "version", result.MinVersion, "binary", binaryName)
+	}
+	return translate(locale, "client.update_up_to_date")
+}
+
+func clientProjectName() string {
+	clientName, _, _ := strings.Cut(commonversion.UserAgent(), "/")
+	return strings.TrimSuffix(clientName, "-cli")
+}
+
 // LaunchGUI opens a native IP lookup window backed by the project's API client.
-func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, configuredTheme string) error {
+func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, configuredTheme string, callbacks ...func(action, previous, next string) error) error {
 	identityLine, serverLine, windowTitle := clientIdentityTitle(binaryName, version, serverURL, locale)
-	window := gogpu.NewApp(gogpu.DefaultConfig().WithTitle(windowTitle).WithSize(800, 640))
+	window, err := newGUIWindow(windowTitle, 800, 640)
+	if err != nil {
+		return err
+	}
 	mode := strings.ToLower(configuredTheme)
 	if mode != "light" && mode != "dark" && mode != "auto" && mode != "system" {
 		mode = "dark"
@@ -87,7 +113,7 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 	ui := app.New(
 		app.WithWindowProvider(window),
 		app.WithPlatformProvider(window),
-		app.WithEventSource(window.EventSource()),
+		app.WithEventSource(window),
 	)
 
 	inputValue := ""
@@ -98,6 +124,20 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 	portStatus := state.NewSignal(translate(locale, "gui.port_ready"))
 	portResult := state.NewSignal(translate(locale, "gui.port_empty"))
 	showPortCheck := false
+	showOwnerTokens := false
+	showUpdateCheck := false
+	updateStatus := state.NewSignal(translate(locale, "gui.ready"))
+	updateResult := state.NewSignal("")
+	tokenListText := state.NewSignal(translate(locale, "preferences.tokens_new_intro"))
+	tokenStatus := state.NewSignal(translate(locale, "gui.ready"))
+	tokenSecret := state.NewSignal("")
+	linkedNameValue := ""
+	linkedIDValue := ""
+	linkedExpiryValue := ""
+	linkedScopeValue := api.OwnerTokenScopeReadWrite
+	var linkedScopeField *textfield.Widget
+	primaryConfirmValue := ""
+	var tokenNameField, linkedIDField, linkedExpiryField, primaryConfirmField *textfield.Widget
 	var runPortCheck func(string, widget.Widget)
 	type guiErrorRequest struct {
 		message string
@@ -143,6 +183,38 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 			}
 		}),
 		textfield.OnChange(func(value string) { portInputValue = strings.TrimSpace(value) }),
+	)
+	tokenNameField = textfield.New(
+		textfield.Placeholder(translate(locale, "preferences.tokens_name_example")),
+		textfield.A11yLabel(translate(locale, "preferences.tokens_name")),
+		textfield.OnChange(func(value string) { linkedNameValue = strings.TrimSpace(value) }),
+	)
+	linkedIDField = textfield.New(
+		textfield.Placeholder(translate(locale, "gui.token_label")),
+		textfield.A11yLabel(translate(locale, "preferences.tokens_linked_heading")),
+		textfield.OnChange(func(value string) { linkedIDValue = strings.TrimSpace(value) }),
+	)
+	linkedScopeField = textfield.New(
+		textfield.InitialValue(linkedScopeValue),
+		textfield.A11yLabel(translate(locale, "preferences.tokens_scope")),
+		textfield.Validation(func(value string) string {
+			value = strings.TrimSpace(value)
+			if value != api.OwnerTokenScopeRead && value != api.OwnerTokenScopeReadWrite {
+				return translate(locale, "preferences.tokens_scope")
+			}
+			return ""
+		}),
+		textfield.OnChange(func(value string) { linkedScopeValue = strings.TrimSpace(value) }),
+	)
+	linkedExpiryField = textfield.New(
+		textfield.Placeholder(translate(locale, "preferences.tokens_never")),
+		textfield.A11yLabel(translate(locale, "preferences.tokens_expiry")),
+		textfield.OnChange(func(value string) { linkedExpiryValue = strings.TrimSpace(value) }),
+	)
+	primaryConfirmField = textfield.New(
+		textfield.Placeholder(translate(locale, "preferences.tokens_revoke_primary_confirm")),
+		textfield.A11yLabel(translate(locale, "preferences.tokens_revoke_primary")),
+		textfield.OnChange(func(value string) { primaryConfirmValue = strings.TrimSpace(value) }),
 	)
 	var background [4]float64
 	var renderWindow func()
@@ -202,6 +274,192 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 			portResult.Set(formatPortResult(locale, response))
 		}()
 	}
+	refreshOwnerTokens := func() {
+		tokenStatus.Set(translate(locale, "tui.loading"))
+		go func() {
+			list, err := client.ListOwnerTokens(context.Background())
+			if err != nil {
+				tokenStatus.Set(guiErrorMessage(err))
+				return
+			}
+			var summary strings.Builder
+			if list.Primary == nil {
+				summary.WriteString(translate(locale, "preferences.tokens_new_intro"))
+			} else {
+				summary.WriteString(translate(locale, "preferences.tokens_primary_heading") + "\n")
+				summary.WriteString(list.Primary.Masked + "  " + list.Primary.Status)
+			}
+			summary.WriteString("\n\n" + translate(locale, "preferences.tokens_linked_heading") + "\n")
+			if len(list.Linked) == 0 {
+				summary.WriteString(translate(locale, "preferences.tokens_no_linked"))
+			} else {
+				for _, linked := range list.Linked {
+					summary.WriteString("\n" + linked.Name + "  " + linked.Masked + "  " + linked.Status + "  " + linked.ID)
+				}
+			}
+			tokenListText.Set(summary.String())
+			tokenStatus.Set(translate(locale, "preferences.tokens_active"))
+		}()
+	}
+	showIssuedSecret := func(action, previous, secret string) {
+		if action == "rotated" {
+			client.SetBearerToken(secret)
+		}
+		var saveErr error
+		if len(callbacks) > 0 && callbacks[0] != nil {
+			saveErr = callbacks[0](action, previous, secret)
+		}
+		tokenSecret.Set(secret)
+		if saveErr != nil {
+			tokenStatus.Set(guiErrorMessage(saveErr))
+			return
+		}
+		tokenStatus.Set(translate(locale, "preferences.tokens_shown_once"))
+		refreshOwnerTokens()
+	}
+	issueOwnerToken := func() {
+		tokenStatus.Set(translate(locale, "tui.loading"))
+		go func() {
+			secret, err := client.IssueOwnerToken(context.Background())
+			if err != nil {
+				tokenStatus.Set(guiErrorMessage(err))
+				return
+			}
+			showIssuedSecret("issued", "", secret)
+		}()
+	}
+	primaryAction := func(action string) {
+		tokenStatus.Set(translate(locale, "tui.loading"))
+		go func() {
+			secret, err := client.PrimaryTokenAction(context.Background(), action)
+			if err != nil {
+				tokenStatus.Set(guiErrorMessage(err))
+				return
+			}
+			if action == "rotate" {
+				showIssuedSecret("rotated", "", secret)
+				return
+			}
+			tokenSecret.Set(secret)
+			tokenStatus.Set(translate(locale, "preferences.tokens_shown_once"))
+		}()
+	}
+	createLinkedToken := func() {
+		if linkedNameValue == "" {
+			tokenStatus.Set(translate(locale, "preferences.tokens_name"))
+			return
+		}
+		tokenStatus.Set(translate(locale, "tui.loading"))
+		go func() {
+			created, err := client.CreateLinkedToken(context.Background(), api.LinkedTokenCreateRequest{
+				Name: linkedNameValue, Scope: linkedScopeValue, Expires: linkedExpiryValue,
+			})
+			if err != nil {
+				tokenStatus.Set(guiErrorMessage(err))
+				return
+			}
+			tokenSecret.Set(created.Token)
+			tokenStatus.Set(translate(locale, "preferences.tokens_shown_once"))
+			refreshOwnerTokens()
+		}()
+	}
+	linkedAction := func(action string) {
+		id := linkedIDValue
+		if id == "" {
+			tokenStatus.Set(translate(locale, "preferences.tokens_linked_heading"))
+			return
+		}
+		tokenStatus.Set(translate(locale, "tui.loading"))
+		go func() {
+			var secret string
+			var err error
+			switch action {
+			case "reveal":
+				secret, err = client.RevealLinkedToken(context.Background(), id)
+			case "rotate":
+				secret, err = client.RotateLinkedToken(context.Background(), id)
+			case "revoke":
+				err = client.RevokeLinkedToken(context.Background(), id)
+			case "update":
+				_, err = client.UpdateLinkedToken(context.Background(), id, api.LinkedTokenCreateRequest{Name: linkedNameValue, Expires: linkedExpiryValue})
+			}
+			if err != nil {
+				tokenStatus.Set(guiErrorMessage(err))
+				return
+			}
+			if secret != "" {
+				tokenSecret.Set(secret)
+				tokenStatus.Set(translate(locale, "preferences.tokens_shown_once"))
+			} else {
+				tokenSecret.Set("")
+				tokenStatus.Set(translate(locale, "preferences.tokens_active"))
+			}
+			refreshOwnerTokens()
+		}()
+	}
+	revokePrimaryToken := func() {
+		confirmation := strings.TrimSpace(primaryConfirmValue)
+		if confirmation == "" {
+			tokenStatus.Set(translate(locale, "preferences.tokens_revoke_primary_confirm"))
+			return
+		}
+		tokenStatus.Set(translate(locale, "tui.loading"))
+		go func() {
+			_, err := client.RevokePrimaryToken(context.Background(), confirmation)
+			if err != nil {
+				tokenStatus.Set(guiErrorMessage(err))
+				return
+			}
+			if len(callbacks) > 0 && callbacks[0] != nil {
+				if err := callbacks[0]("revoked", "", ""); err != nil {
+					tokenStatus.Set(guiErrorMessage(err))
+					return
+				}
+			}
+			client.SetBearerToken("")
+			tokenSecret.Set("")
+			tokenStatus.Set(translate(locale, "preferences.tokens_revoke_primary_success"))
+			refreshOwnerTokens()
+		}()
+	}
+	runUpdateCheck := func() {
+		updateStatus.Set(translate(locale, "tui.loading"))
+		updateResult.Set("")
+		go func() {
+			result, err := updater.CheckForUpdates(context.Background(), client, version)
+			if err != nil {
+				updateStatus.Set(translate(locale, "common.error"))
+				updateResult.Set(updateCheckMessage(locale, binaryName, result, err))
+				return
+			}
+			updateStatus.Set(translate(locale, "common.success"))
+			updateResult.Set(updateCheckMessage(locale, binaryName, result, nil))
+		}()
+	}
+	runUpdateInstall := func() {
+		updateStatus.Set(translate(locale, "tui.loading"))
+		updateResult.Set("")
+		go func() {
+			check, err := updater.CheckForUpdates(context.Background(), client, version)
+			if err != nil {
+				updateStatus.Set(translate(locale, "common.error"))
+				updateResult.Set(updateCheckMessage(locale, binaryName, check, err))
+				return
+			}
+			if !check.NeedsUpdate() {
+				updateStatus.Set(translate(locale, "common.success"))
+				updateResult.Set(updateCheckMessage(locale, binaryName, check, nil))
+				return
+			}
+			if err := updater.DoWithLanguage(context.Background(), client, clientProjectName(), "", version, locale); err != nil {
+				updateStatus.Set(translate(locale, "common.error"))
+				updateResult.Set(guiErrorMessage(err))
+				return
+			}
+			updateStatus.Set(translate(locale, "common.success"))
+			updateResult.Set(translate(locale, "client.updater_complete"))
+		}()
+	}
 	renderWindow = func() {
 		isDark := mode == "dark" || (mode == "auto" && window.DarkMode())
 		m3 := material3.NewDark(widget.Hex(0x6750A4))
@@ -211,7 +469,88 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 		red, green, blue, alpha := m3.Colors.Background.RGBA8()
 		background = [4]float64{float64(red) / 255, float64(green) / 255, float64(blue) / 255, float64(alpha) / 255}
 		var root *primitives.BoxWidget
-		if showPortCheck {
+		if showUpdateCheck {
+			root = primitives.Box(
+				primitives.Text(identityLine).FontSize(20).Bold(),
+				primitives.Text(serverLine).FontSize(14),
+				primitives.Text(translate(locale, "client.example_update_check")).FontSize(18).Bold(),
+				primitives.Text("").ContentSignal(updateStatus).FontSize(14).Bold(),
+				primitives.Text("").ContentSignal(updateResult).FontSize(15),
+				primitives.HBox(
+					button.New(button.TextOpt(translate(locale, "client.example_update_check")), button.OnClick(runUpdateCheck), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(translate(locale, "client.example_update_install")), button.OnClick(func() {
+						modal := dialog.New(
+							dialog.Title(translate(locale, "client.example_update_install")),
+							dialog.Content(primitives.Text(translate(locale, "client.update_prompt"))),
+							dialog.Actions(
+								dialog.Action{Label: translate(locale, "common.cancel"), Variant: dialog.VariantTextOnly, Default: true},
+								dialog.Action{Label: translate(locale, "client.example_update_install"), OnClick: runUpdateInstall},
+							),
+							dialog.DismissibleOpt(false),
+							dialog.EscapeToCloseOpt(true),
+						)
+						modal.Show(ui.Window().Context())
+					}), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+				).Gap(12),
+				primitives.HBox(
+					button.New(button.TextOpt(translate(locale, "gui.lookup_screen_button")), button.OnClick(func() { showUpdateCheck = false; renderWindow() }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(themeLabel(locale, mode)), button.OnClick(func() {
+					switch mode {
+					case "dark":
+						setTheme("light")
+					case "light":
+						setTheme("auto")
+					default:
+						setTheme("dark")
+					}
+					}), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+				).Gap(12),
+			).Padding(32).Gap(16)
+		} else if showOwnerTokens {
+			root = primitives.Box(
+				primitives.Text(identityLine).FontSize(20).Bold(),
+				primitives.Text(serverLine).FontSize(14),
+				primitives.Text(translate(locale, "preferences.tokens_title")).FontSize(18).Bold(),
+				primitives.Text("").ContentSignal(tokenStatus).FontSize(14).Bold(),
+				primitives.Text("").ContentSignal(tokenListText).FontSize(14),
+				primitives.Text("").ContentSignal(tokenSecret).FontSize(14).FontFamily("monospace"),
+				primitives.HBox(
+					button.New(button.TextOpt(translate(locale, "preferences.tokens_create")), button.OnClick(issueOwnerToken), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(translate(locale, "preferences.tokens_reveal")), button.OnClick(func() { primaryAction("reveal") }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(translate(locale, "preferences.tokens_rotate")), button.OnClick(func() { primaryAction("rotate") }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(translate(locale, "common.refresh")), button.OnClick(refreshOwnerTokens), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+				).Gap(12),
+				primitives.Text(translate(locale, "preferences.tokens_linked_create_heading")).FontSize(16).Bold(),
+				primitives.Text(translate(locale, "preferences.tokens_name")).FontSize(14).Bold(), tokenNameField,
+				primitives.Text(translate(locale, "preferences.tokens_scope")).FontSize(14).Bold(), linkedScopeField,
+				primitives.Text(translate(locale, "preferences.tokens_expiry")+" (never, 7d, 30d, 90d, 1y)").FontSize(14).Bold(), linkedExpiryField,
+				button.New(button.TextOpt(translate(locale, "preferences.tokens_create")), button.OnClick(createLinkedToken), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+				primitives.Text(translate(locale, "preferences.tokens_linked_heading")).FontSize(16).Bold(),
+				primitives.Text(translate(locale, "preferences.tokens_name_example")).FontSize(13), linkedIDField,
+				primitives.HBox(
+					button.New(button.TextOpt(translate(locale, "preferences.tokens_reveal")), button.OnClick(func() { linkedAction("reveal") }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(translate(locale, "preferences.tokens_rotate")), button.OnClick(func() { linkedAction("rotate") }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(translate(locale, "preferences.tokens_save")), button.OnClick(func() { linkedAction("update") }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(translate(locale, "preferences.tokens_revoke")), button.OnClick(func() { linkedAction("revoke") }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+				).Gap(12),
+				primitives.Text(translate(locale, "preferences.tokens_revoke_primary")).FontSize(16).Bold(),
+				primitives.Text(translate(locale, "preferences.tokens_revoke_primary_confirm")).FontSize(13), primaryConfirmField,
+				button.New(button.TextOpt(translate(locale, "preferences.tokens_revoke_primary_action")), button.OnClick(revokePrimaryToken), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+				primitives.HBox(
+					button.New(button.TextOpt(translate(locale, "gui.lookup_screen_button")), button.OnClick(func() { showOwnerTokens = false; renderWindow() }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(themeLabel(locale, mode)), button.OnClick(func() {
+						switch mode {
+						case "dark":
+							setTheme("light")
+						case "light":
+							setTheme("auto")
+						default:
+							setTheme("dark")
+						}
+					}), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+				).Gap(12),
+			).Padding(32).Gap(12)
+		} else if showPortCheck {
 			var portCheckButton *button.Widget
 			portCheckButton = button.New(button.TextOpt(translate(locale, "gui.port_check_button")), button.OnClick(func() { runPortCheck(portInputValue, portCheckButton) }), button.PainterOpt(material3.ButtonPainter{Theme: m3}))
 			root = primitives.Box(
@@ -253,6 +592,10 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 					lookupButton,
 					myIPButton,
 					button.New(button.TextOpt(translate(locale, "gui.port_screen_button")), button.OnClick(func() { showPortCheck = true; renderWindow() }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(translate(locale, "preferences.tokens_title")), button.OnClick(func() { showOwnerTokens = true; refreshOwnerTokens(); renderWindow() }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+				).Gap(12),
+				primitives.HBox(
+					button.New(button.TextOpt(translate(locale, "client.example_update_check")), button.OnClick(func() { showUpdateCheck = true; updateStatus.Set(translate(locale, "gui.ready")); updateResult.Set(""); renderWindow() }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
 					button.New(button.TextOpt(themeLabel(locale, mode)), button.OnClick(func() {
 						switch mode {
 						case "dark":
@@ -273,13 +616,11 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 	}
 	renderWindow()
 
-	var canvas *ggcanvas.Canvas
-	window.OnDraw(func(dc *gogpu.Context) {
+	err = window.Run(func(cc *gg.Context, width, height int) {
 		if mode == "auto" && lastDark != window.DarkMode() {
 			lastDark = window.DarkMode()
 			renderWindow()
 		}
-		width, height := dc.Width(), dc.Height()
 		if width <= 0 || height <= 0 {
 			return
 		}
@@ -290,45 +631,21 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 		if request != nil {
 			showGUIErrorDialog(ui.Window().Context(), locale, request.message, request.focus)
 		}
-		if canvas == nil {
-			provider := window.GPUContextProvider()
-			if provider == nil {
-				return
-			}
-			var err error
-			canvas, err = ggcanvas.New(provider, width, height)
-			if err != nil {
-				log.Printf("gui: initialize canvas: %v", err)
-				return
-			}
-		}
 		ui.Frame()
-		cw, ch := canvas.Size()
-		if cw != width || ch != height {
-			if err := canvas.Resize(width, height); err != nil {
-				log.Printf("gui: resize canvas: %v", err)
-			}
-			cw, ch = canvas.Size()
-		}
-		canvas.Draw(func(cc *gg.Context) {
-			cc.SetRGBA(background[0], background[1], background[2], background[3])
-			cc.DrawRectangle(0, 0, float64(cw), float64(ch))
-			cc.Fill()
-			ui.Window().DrawTo(render.NewCanvas(cc, cw, ch))
-		})
-		surface := dc.RenderTarget().SurfaceView()
-		surfaceWidth, surfaceHeight := dc.SurfaceSize()
-		if err := canvas.RenderDirect(surface, surfaceWidth, surfaceHeight); err != nil {
-			log.Printf("gui: render: %v", err)
-		}
+		cc.SetRGBA(background[0], background[1], background[2], background[3])
+		cc.DrawRectangle(0, 0, float64(width), float64(height))
+		cc.Fill()
+		ui.Window().DrawTo(render.NewCanvas(cc, width, height))
 	})
-	window.OnClose(func() { gg.CloseAccelerator() })
-	return window.Run()
+	return err
 }
 
 func parsePortInput(value string) (uint64, bool) {
 	port, err := strconv.ParseUint(strings.TrimSpace(value), 10, 16)
-	return port, err == nil && port >= 1 && port <= 65535
+	if err != nil || port < 1 || port > 65535 {
+		return 0, false
+	}
+	return port, true
 }
 
 type portChecker interface {
@@ -387,14 +704,17 @@ func showGUIErrorDialog(ctx widget.Context, locale, message string, restoreFocus
 // LaunchSetupWizard presents the first-run connection form. The caller saves
 // the returned values only after the user confirms a successful connection.
 func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, bool, bool, bool, error) {
-	window := gogpu.NewApp(gogpu.DefaultConfig().WithTitle(translate(locale, "gui.setup_title")).WithSize(680, 640))
+	window, err := newGUIWindow(translate(locale, "gui.setup_title"), 680, 640)
+	if err != nil {
+		return "", "", false, false, false, err
+	}
 	dark := window.DarkMode()
 	theme := material3.NewDark(widget.Hex(0x6750A4))
 	if !dark {
 		theme = material3.New(widget.Hex(0x6750A4))
 	}
 	background := theme.Colors.Background
-	ui := app.New(app.WithWindowProvider(window), app.WithPlatformProvider(window), app.WithEventSource(window.EventSource()))
+	ui := app.New(app.WithWindowProvider(window), app.WithPlatformProvider(window), app.WithEventSource(window))
 	server, token := defaultServer, ""
 	saveConfig, setDefault, confirmed := true, false, false
 	showAutostart := AutostartSupported()
@@ -537,8 +857,7 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 		).Padding(32).Gap(16))
 	}
 	renderForm()
-	var canvas *ggcanvas.Canvas
-	window.OnDraw(func(dc *gogpu.Context) {
+	err = window.Run(func(cc *gg.Context, w, h int) {
 		if dark != window.DarkMode() {
 			dark = window.DarkMode()
 			theme = material3.NewDark(widget.Hex(0x6750A4))
@@ -548,45 +867,16 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 			background = theme.Colors.Background
 			renderForm()
 		}
-		w, h := dc.Width(), dc.Height()
 		if w <= 0 || h <= 0 {
 			return
 		}
-		if canvas == nil {
-			provider := window.GPUContextProvider()
-			if provider == nil {
-				return
-			}
-			var err error
-			canvas, err = ggcanvas.New(provider, w, h)
-			if err != nil {
-				log.Printf("gui setup: initialize canvas: %v", err)
-				return
-			}
-		}
 		ui.Frame()
-		cw, ch := canvas.Size()
-		if cw != w || ch != h {
-			if err := canvas.Resize(w, h); err != nil {
-				log.Printf("gui setup: resize canvas: %v", err)
-			}
-			cw, ch = canvas.Size()
-		}
-		canvas.Draw(func(cc *gg.Context) {
-			red, green, blue, alpha := background.RGBA8()
-			cc.SetRGBA(float64(red)/255, float64(green)/255, float64(blue)/255, float64(alpha)/255)
-			cc.DrawRectangle(0, 0, float64(cw), float64(ch))
-			cc.Fill()
-			ui.Window().DrawTo(render.NewCanvas(cc, cw, ch))
-		})
-		surface := dc.RenderTarget().SurfaceView()
-		surfaceWidth, surfaceHeight := dc.SurfaceSize()
-		if err := canvas.RenderDirect(surface, surfaceWidth, surfaceHeight); err != nil {
-			log.Printf("gui setup: render: %v", err)
-		}
+		red, green, blue, alpha := background.RGBA8()
+		cc.SetRGBA(float64(red)/255, float64(green)/255, float64(blue)/255, float64(alpha)/255)
+		cc.DrawRectangle(0, 0, float64(w), float64(h))
+		cc.Fill()
+		ui.Window().DrawTo(render.NewCanvas(cc, w, h))
 	})
-	window.OnClose(func() { gg.CloseAccelerator() })
-	err := window.Run()
 	setupMu.Lock()
 	serverResult, tokenResult, confirmedResult := normalizeServerURL(server), token, confirmed
 	setupMu.Unlock()

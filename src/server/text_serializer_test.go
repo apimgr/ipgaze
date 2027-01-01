@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/swagger"
@@ -14,17 +15,39 @@ type orderedTextResponse struct {
 }
 
 func TestRouteTextSerializerPreservesBareJSONContracts(t *testing.T) {
-	const body = `{"data":{"status":"ok"}}`
-	handler := withRouteTextSerializer(swaggerRoute("healthz", ""), func(w http.ResponseWriter, _ *http.Request) {
+	for _, operationID := range []string{"v1_healthz", "v1_graphql_get", "v1_mcp"} {
+		t.Run(operationID, func(t *testing.T) {
+			const body = `{"data":{"status":"ok"}}`
+			handler := withRouteTextSerializer(swaggerRoute(operationID, ""), func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			})
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+			request.Header.Set("Accept", "text/plain")
+			response := httptest.NewRecorder()
+			handler(response, request)
+			if response.Header().Get("Content-Type") != "application/json" || response.Body.String() != body {
+				t.Fatalf("bare JSON response changed: content-type=%q body=%q", response.Header().Get("Content-Type"), response.Body.String())
+			}
+		})
+	}
+}
+
+func TestRouteTextSerializerNegotiatesOpenAPIDocument(t *testing.T) {
+	const body = `{"openapi":"3.0.0","info":{"title":"IPGaze"}}`
+	handler := withRouteTextSerializer(swaggerRoute("v1_swagger", ""), func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
 	})
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/swagger", nil)
 	request.Header.Set("Accept", "text/plain")
 	response := httptest.NewRecorder()
 	handler(response, request)
-	if response.Header().Get("Content-Type") != "application/json" || response.Body.String() != body {
-		t.Fatalf("bare JSON response changed: content-type=%q body=%q", response.Header().Get("Content-Type"), response.Body.String())
+	if got := response.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Fatalf("OpenAPI text Content-Type = %q, want text/plain", got)
+	}
+	if !strings.HasPrefix(response.Body.String(), "OK: Retrieved successfully\n") || strings.Contains(response.Body.String(), `"openapi"`) {
+		t.Fatalf("OpenAPI text response = %q, want serialized object text", response.Body.String())
 	}
 }
 

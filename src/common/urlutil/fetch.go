@@ -116,9 +116,12 @@ func validateNotPrivateIPWithLookup(hostname string, lookupIP func(string) ([]ne
 }
 
 var blockedFetchPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("100.64.0.0/10"),      // Carrier-grade NAT.
-	netip.MustParsePrefix("168.63.129.16/32"),   // Azure platform and metadata address.
-	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba metadata address.
+	// Carrier-grade NAT.
+	netip.MustParsePrefix("100.64.0.0/10"),
+	// Azure platform and metadata address.
+	netip.MustParsePrefix("168.63.129.16/32"),
+	// Alibaba metadata address.
+	netip.MustParsePrefix("100.100.100.200/32"),
 }
 
 // isBlockedFetchIP reports whether ip is not a public unicast destination.

@@ -200,7 +200,7 @@ func (s *Server) validMCPOrigin(r *http.Request) bool {
 	for _, domain := range domainutil.NormalizeDomainEntries(os.Getenv("DOMAIN")) {
 		configured = append(configured, "https://"+domain)
 	}
-	if cfg := config.Get(); cfg != nil {
+	if cfg := config.GetCurrentServerConfig(); cfg != nil {
 		configured = append(configured, strings.Split(config.GetCORS(), ",")...)
 	}
 	for _, candidate := range configured {

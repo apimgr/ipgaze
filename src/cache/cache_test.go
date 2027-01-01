@@ -18,6 +18,40 @@ func TestParseDuration_ValidString(t *testing.T) {
 	}
 }
 
+func TestClearApplicationKeysSkipsNonPersistentCaches(t *testing.T) {
+	for _, cacheType := range []string{"none", "memory"} {
+		if err := ClearApplicationKeys(context.Background(), config.CacheConfig{Type: cacheType}); err != nil {
+			t.Errorf("ClearApplicationKeys(%q) error = %v", cacheType, err)
+		}
+	}
+}
+
+func TestClearApplicationKeysRequiresPersistentPrefix(t *testing.T) {
+	err := ClearApplicationKeys(context.Background(), config.CacheConfig{Type: "redis"})
+	if err == nil {
+		t.Fatal("ClearApplicationKeys(redis without prefix) succeeded")
+	}
+}
+
+func TestMemoryCacheStatsTrackLiveItemsAndExpiryEvictions(t *testing.T) {
+	backend := newMemoryCache("test:", time.Hour).(*memoryCache)
+	t.Cleanup(func() { _ = backend.Close() })
+	if err := backend.Set(context.Background(), "one", []byte("value"), time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.Set(context.Background(), "two", []byte("data"), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	stats, err := backend.Stats(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Items != 1 || stats.Bytes != int64(len("test:two")+len("data")) || stats.Evictions != 1 {
+		t.Fatalf("Stats() = %+v; want one live item, its key/value bytes, and one expiry eviction", stats)
+	}
+}
+
 func TestParseDuration_EmptyFallback(t *testing.T) {
 	d := parseDuration("", time.Hour)
 	if d != time.Hour {
@@ -36,15 +70,6 @@ func TestParseDuration_NegativeFallback(t *testing.T) {
 	d := parseDuration("-1s", time.Minute)
 	if d != time.Minute {
 		t.Errorf("parseDuration(-1s) = %v; want 1m", d)
-	}
-}
-
-func TestApplyEnvOverridesDoesNotOverrideSavedConnection(t *testing.T) {
-	t.Setenv("CACHE_URL", "valkey://changed.example:6379")
-	cfg := &config.CacheConfig{Type: "redis", URL: "redis://saved.example:6379"}
-	ApplyEnvOverrides(cfg)
-	if cfg.URL != "redis://saved.example:6379" || cfg.Type != "redis" {
-		t.Errorf("ApplyEnvOverrides changed saved cache settings: %#v", cfg)
 	}
 }
 
@@ -69,6 +94,47 @@ func TestNewRedisCacheTLSURLCanOptIntoVerification(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	if client.Options().TLSConfig == nil || client.Options().TLSConfig.InsecureSkipVerify {
 		t.Fatal("tls_skip_verify=false should verify the server certificate")
+	}
+}
+
+func TestNewRedisCacheExplicitTLSModes(t *testing.T) {
+	for _, test := range []struct {
+		mode       string
+		wantTLS    bool
+		wantSkip   bool
+		wantVerify bool
+	}{
+		{mode: "off"},
+		{mode: "require", wantTLS: true, wantSkip: true},
+		{mode: "verify-ca", wantTLS: true, wantSkip: true, wantVerify: true},
+		{mode: "verify-full", wantTLS: true},
+	} {
+		t.Run(test.mode, func(t *testing.T) {
+			backend, err := newRedisCache(config.CacheConfig{URL: "rediss://cache.example:6379", TLSMode: test.mode}, "", time.Minute)
+			if err != nil {
+				t.Fatalf("newRedisCache: %v", err)
+			}
+			client := backend.(*redisCache).client
+			t.Cleanup(func() { _ = client.Close() })
+			tlsConfig := client.Options().TLSConfig
+			if (tlsConfig != nil) != test.wantTLS {
+				t.Fatalf("TLS config presence = %t, want %t", tlsConfig != nil, test.wantTLS)
+			}
+			if tlsConfig != nil && (tlsConfig.InsecureSkipVerify != test.wantSkip || (tlsConfig.VerifyConnection != nil) != test.wantVerify) {
+				t.Fatalf("TLS verification config = skip:%t callback:%t, want skip:%t callback:%t", tlsConfig.InsecureSkipVerify, tlsConfig.VerifyConnection != nil, test.wantSkip, test.wantVerify)
+			}
+		})
+	}
+}
+
+func TestNewRedisCacheRejectsInvalidTLSModeAndTLSFilesWithOff(t *testing.T) {
+	for _, cfg := range []config.CacheConfig{
+		{URL: "redis://cache.example:6379", TLSMode: "automatic"},
+		{URL: "redis://cache.example:6379", TLSMode: "off", TLSCA: "ca.pem"},
+	} {
+		if _, err := newRedisCache(cfg, "", time.Minute); err == nil {
+			t.Errorf("newRedisCache(%+v) succeeded, want configuration error", cfg)
+		}
 	}
 }
 
@@ -342,7 +408,8 @@ func TestMemoryCache_Expiry(t *testing.T) {
 func TestMemoryCache_Delete(t *testing.T) {
 	c := newMemoryCache("", time.Hour)
 	ctx := context.Background()
-	c.Set(ctx, "k", []byte("v"), 0) //nolint:errcheck
+	//nolint:errcheck
+	c.Set(ctx, "k", []byte("v"), 0)
 	if err := c.Delete(ctx, "k"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
@@ -355,8 +422,10 @@ func TestMemoryCache_Delete(t *testing.T) {
 func TestMemoryCache_Flush(t *testing.T) {
 	c := newMemoryCache("", time.Hour)
 	ctx := context.Background()
-	c.Set(ctx, "a", []byte("1"), 0) //nolint:errcheck
-	c.Set(ctx, "b", []byte("2"), 0) //nolint:errcheck
+	//nolint:errcheck
+	c.Set(ctx, "a", []byte("1"), 0)
+	//nolint:errcheck
+	c.Set(ctx, "b", []byte("2"), 0)
 	if err := c.Flush(ctx); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
@@ -370,7 +439,8 @@ func TestMemoryCache_Flush(t *testing.T) {
 func TestMemoryCache_Prefix(t *testing.T) {
 	c := newMemoryCache("pfx:", time.Hour)
 	ctx := context.Background()
-	c.Set(ctx, "key", []byte("val"), 0) //nolint:errcheck
+	//nolint:errcheck
+	c.Set(ctx, "key", []byte("val"), 0)
 	// Direct access via internal map: the stored key should carry the prefix.
 	mc := c.(*memoryCache)
 	mc.mu.RLock()
@@ -393,7 +463,8 @@ func TestMemoryCache_ValueIsolation(t *testing.T) {
 	c := newMemoryCache("", time.Hour)
 	ctx := context.Background()
 	original := []byte("data")
-	c.Set(ctx, "k", original, 0) //nolint:errcheck
+	//nolint:errcheck
+	c.Set(ctx, "k", original, 0)
 	// mutate original after Set
 	original[0] = 'X'
 
@@ -428,7 +499,8 @@ func TestMemoryCache_ZeroTTL_UsesDefault(t *testing.T) {
 	// A 10ms default TTL; setting with ttl=0 must adopt it.
 	c := newMemoryCache("", 10*time.Millisecond)
 	ctx := context.Background()
-	c.Set(ctx, "k", []byte("v"), 0) //nolint:errcheck
+	//nolint:errcheck
+	c.Set(ctx, "k", []byte("v"), 0)
 	time.Sleep(20 * time.Millisecond)
 	_, err := c.Get(ctx, "k")
 	if err != ErrNotFound {

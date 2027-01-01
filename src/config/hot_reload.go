@@ -20,13 +20,13 @@ import (
 // a full process restart. Other changed keys are classified as hot or graceful
 // reloads by categorizeReloadChanges. Listener and database
 // settings require restart; ACME settings are read on the next issuance or renewal.
-// The unrooted aliases retain the spec's documented key forms. Tor changes use
-// the graceful reload callback, which restarts only the child process.
+// Tor changes use the graceful reload callback, which restarts only the child process.
 var restartRequiredPrefixes = []string{
 	"server.port",
 	"server.address",
+	"server.mode",
 	"server.daemonize",
-	"server.pid",
+	"server.pid_file",
 	"ssl.enabled",
 	"ssl.cert",
 	"ssl.key",
@@ -35,16 +35,13 @@ var restartRequiredPrefixes = []string{
 	"server.ssl.cert",
 	"server.ssl.key",
 	"server.ssl.min_version",
-	"config.dir",
 	"data.dir",
 	"cache.dir",
 	"db.",
-	"database.",
-	"server.database.",
 	"backup.dir",
-	"log.dir",
-	"log.audit.file",
-	"log.audit.group",
+	"logging.dir",
+	"logging.audit_log.group",
+	"logging.audit_log.file",
 }
 
 // ConfigManager watches server.yml, server.d/ and secrets.yml for changes and applies hot-reload or
@@ -184,6 +181,7 @@ func loadConfigFromFileMode(path string, rejectInvalidDropIns bool) (*AppConfig,
 // applyConfigChanges categorises changed settings and either applies them
 // immediately (hot-reload) or records them as requiring a restart.
 func (m *ConfigManager) applyConfigChanges(newCfg *AppConfig) {
+	newCfg.syncRuntimeLogging()
 	mu.RLock()
 	oldCfg := current
 	mu.RUnlock()
@@ -294,6 +292,9 @@ func outputPreferenceFromEnvironment(name string, fallback *bool) *bool {
 func compareConfigs(old, new *AppConfig) []string {
 	var changed []string
 	compareConfigValue(reflect.ValueOf(old), reflect.ValueOf(new), "", &changed)
+	if old.Cache.Dir != new.Cache.Dir {
+		changed = append(changed, "cache.dir")
+	}
 	sort.Strings(changed)
 	return changed
 }
@@ -509,13 +510,6 @@ func isRestartPathAncestor(path string) bool {
 	return false
 }
 
-// categorizeChanges retains the two-bucket compatibility helper for callers
-// that only need to distinguish immediate changes from restart requirements.
-func categorizeChanges(changes []string) (hotReload, needsRestart []string) {
-	hotReload, _, needsRestart = categorizeReloadChanges(changes)
-	return append(hotReload, changesMatching(changes, requiresGracefulReload)...), needsRestart
-}
-
 func categorizeReloadChanges(changes []string) (hotReload, gracefulReload, needsRestart []string) {
 	for _, setting := range changes {
 		if requiresRestart(setting) {
@@ -530,28 +524,18 @@ func categorizeReloadChanges(changes []string) (hotReload, gracefulReload, needs
 }
 
 func requiresGracefulReload(setting string) bool {
-	if setting == "server.baseurl" ||
-		strings.HasPrefix(setting, "log.") && setting != "log.level" ||
+	if setting == "server.base_path" ||
+		strings.HasPrefix(setting, "logging.") && setting != "logging.level" ||
 		strings.HasPrefix(setting, "server.tor.") {
 		return true
 	}
 	switch setting {
-	case "limit.max_active_requests", "limit.max_body_size", "limit.read_timeout", "limit.write_timeout", "limit.idle_timeout",
+	case "limit.max_active_requests", "limit.max_body_size", "limit.timeout.read", "limit.timeout.write",
 		"server.timeouts.read", "server.timeouts.write", "server.timeouts.idle":
 		return true
 	default:
 		return false
 	}
-}
-
-func changesMatching(changes []string, match func(string) bool) []string {
-	var out []string
-	for _, change := range changes {
-		if match(change) {
-			out = append(out, change)
-		}
-	}
-	return out
 }
 
 func preserveConfigPaths(oldCfg, newCfg *AppConfig, paths []string) {

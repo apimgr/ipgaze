@@ -75,7 +75,7 @@ func TestPublicJSONSanitizationMiddlewarePreservesEventStreamFlush(t *testing.T)
 }
 
 func TestPublicJSONSanitizationPrecedesCompressionAndPreservesHeaders(t *testing.T) {
-	cfg := config.CompressionConfig{Enabled: true, Level: 5, Types: []string{"application/json"}}
+	cfg := config.CompressionConfig{Level: 5}
 	handler := CompressionMiddleware(cfg)(PublicJSONSanitizationMiddleware(false)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Content-Length", "999")

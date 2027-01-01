@@ -6,7 +6,14 @@ import (
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/common/display"
+	"golang.org/x/sys/windows"
 )
+
+func TestIsElevatedMatchesTokenElevation(t *testing.T) {
+	if got, want := isElevated(), windows.Token(0).IsElevated(); got != want {
+		t.Fatalf("isElevated() = %t, token elevation = %t", got, want)
+	}
+}
 
 func TestWindowsUACAvailableRequiresInteractiveDesktop(t *testing.T) {
 	tests := []struct {

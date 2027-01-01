@@ -11,7 +11,7 @@ ipgaze is designed with security-first principles. This page covers the security
 ipgaze is a public, anonymous IP lookup service. No login is required for public
 lookup endpoints. The service does not create user accounts or persistent
 lookup-result ownership records. Operator-protected endpoints use the
-server-wide `server.token` bearer credential stored in `secrets.yml`. This
+server-wide `server.operator_token` bearer credential stored in `secrets.yml`. This
 product has no user accounts. Visitors may issue owner tokens without creating
 a resource; those tokens link later resources to the visitor and are required
 for MCP. Linked tokens are intended for individual MCP clients. The CLI can
@@ -70,8 +70,8 @@ The following endpoints are accessible without authentication:
 | `GET /manifest.json` | PWA manifest |
 | `GET /sw.js` | Service worker |
 | `GET /server/docs/swagger` | OpenAPI documentation (HTML) |
-| `GET /api/v1/server/swagger` | Canonical OpenAPI schema (JSON) |
-| `GET /api/swagger` | Direct alias for the current version's OpenAPI schema |
+| `GET /api/v1/server/swagger` | Canonical OpenAPI document, negotiated as JSON or plain text |
+| `GET /api/swagger` | Direct alias for the current version's OpenAPI document, negotiated as JSON or plain text |
 | `GET /server/docs/graphql` | GraphiQL UI |
 | `GET` or `POST /api/v1/server/graphql` | Canonical GraphQL endpoint |
 | `GET` or `POST /api/graphql` | Direct alias for the current version's GraphQL endpoint |
@@ -93,7 +93,7 @@ and `web.headers.clear_site_data_on_consent_withdrawal` control those headers.
 
 Metrics endpoints are internal operational interfaces, not public endpoints.
 When enabled, every service route requires its service-specific bearer token
-unless `metrics.allow_unauthenticated` is enabled for a firewalled
+unless `metric.allow_unauthenticated` is enabled for a firewalled
 internal network. Do not expose these routes through a public reverse proxy.
 
 ---

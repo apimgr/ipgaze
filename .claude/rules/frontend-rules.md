@@ -57,7 +57,17 @@
 ## QUICK REFERENCE
 - Keep complete functionality without JavaScript, preserve accessibility, use the exact shared template contracts, and report online failures accurately.
 
-<!-- Refreshed against AI.md revision 8b5a7b0a604c (2026-12-29). -->
+## CURRENT PART 16 CONTRACT
+- Use only `common.css`, `components.css`, `public.css`, and the generated theme styles. Keep project CSS in cascade layers, use cataloged classes and shared tokens, and keep every class used by a template styled. Do not add gradients, glow, hover lift, `transition: all`, transforms in hover/focus rules, or hard-coded colors and dimensions outside the tokens layer.
+- Use one page container and the page-kind layout from PART 16. CSS is mobile-first; page layout uses the `sm`, `md`, `lg`, and `xl` viewport breakpoints, while components inside cards use container queries. Keep labels wrapping at spaces and long values in their specified scroll or wrapping treatment.
+- Reserve the fixed banner dock's space on `<body>` before paint whenever the server renders a banner; dynamic banners add the same class, and dismissing the last dock banner removes it. Add safe-area padding to surfaces that touch the screen edge.
+- Keep `app.js` to the closed list, at no more than 600 shared-feature lines and 1,500 nonblank noncomment lines total. Declare each scoped page or component file in IDEA.md, load it through the requesting template after `app.js`, and keep it at or below 300 nonblank noncomment lines. Do not precache scoped files; the worker precaches `app.js` only.
+- Project JavaScript never uses `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, or `new Function`. Keep translations in server-rendered strings or data attributes. The template lint rejects inline styles, inline handlers, and executable inline scripts.
+- The service worker only handles same-origin GET requests that are not API calls. Use network-first navigation, cache only explicitly public pages and allowlisted assets, key public page copies by the rendered theme/language/consent variant, and guarantee a real `Response` on every worker branch. Do not cache authenticated or form pages, redirects, errors, credentials, or scoped JavaScript.
+- Every PWA enhancement is optional. Register the worker only in an installed app or for a declared push/sync feature; remove the app's old scoped worker and caches from ordinary tabs. Keep the PWA lifecycle script as the declared `static/js/components/pwa.js` component, and keep install instructions and its supported install button in Help `#install`.
+- The UI gate parses every embedded project stylesheet and checks template classes, CSS tokens/layers, component selectors, template script/style rules, allowed JavaScript files, declarations, budgets, forbidden APIs, and literal translation keys against the default locale. Browser E2E checks cover no-JS use, responsive layouts, themes, direction, keyboard/focus, accessible contrast, and PWA recovery.
+
+<!-- Refreshed against AI.md 0.0.202701010244 (2027-01-01). -->
 
 ---
 For complete details, see AI.md PART 16

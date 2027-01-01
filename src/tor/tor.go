@@ -813,6 +813,18 @@ func (m *TorManager) HealthCheckContext(ctx context.Context) error {
 	return nil
 }
 
+// RequestRestartContext asks the runtime recovery loop to restart an
+// unhealthy Tor process without waiting for its retry backoff.
+func (m *TorManager) RequestRestartContext(ctx context.Context, cause error) {
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
+	if cause == nil {
+		cause = errors.New("tor health check failed")
+	}
+	m.startRuntimeRecovery(cause)
+}
+
 func (m *TorManager) recordHealthFailure(svc *service, healthErr error) error {
 	m.mu.Lock()
 	current := m.svc == svc && m.running

@@ -20,11 +20,12 @@ type responseCache struct {
 }
 
 type cachedResponse struct {
-	ExpiresAt   time.Time `json:"expires_at"`
+	Namespace      string    `json:"namespace"`
+	ExpiresAt      time.Time `json:"expires_at"`
 	MustRevalidate bool      `json:"must_revalidate,omitempty"`
-	Body        []byte    `json:"body"`
-	ETag        string    `json:"etag,omitempty"`
-	LastModified string   `json:"last_modified,omitempty"`
+	Body           []byte    `json:"body"`
+	ETag           string    `json:"etag,omitempty"`
+	LastModified   string    `json:"last_modified,omitempty"`
 }
 
 func (c *APIClient) cacheForRequest() *responseCache {
@@ -33,12 +34,17 @@ func (c *APIClient) cacheForRequest() *responseCache {
 	return c.cache
 }
 
-func (c *APIClient) cachedResponse(requestURL, accept string) (cachedResponse, bool) {
-	cache := c.cacheForRequest()
+func (c *APIClient) cacheState() (*responseCache, uint64) {
+	c.cacheMu.RLock()
+	defer c.cacheMu.RUnlock()
+	return c.cache, c.cacheGeneration
+}
+
+func (c *APIClient) cachedResponse(cache *responseCache, requestURL, accept, token string) (cachedResponse, bool) {
 	if cache == nil {
 		return cachedResponse{}, false
 	}
-	path := filepath.Join(cache.dir, cacheKey(http.MethodGet, requestURL, accept, c.lang, c.token)+".json")
+	path := filepath.Join(cache.dir, cacheKey(http.MethodGet, requestURL, accept, c.lang, token)+".json")
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		if err == nil && !info.IsDir() {
@@ -52,7 +58,7 @@ func (c *APIClient) cachedResponse(requestURL, accept string) (cachedResponse, b
 		return cachedResponse{}, false
 	}
 	var entry cachedResponse
-	if json.Unmarshal(data, &entry) != nil || entry.ExpiresAt.IsZero() {
+	if json.Unmarshal(data, &entry) != nil || entry.ExpiresAt.IsZero() || entry.Namespace != cacheNamespace(c.baseURL, token) {
 		_ = os.Remove(path)
 		return cachedResponse{}, false
 	}
@@ -60,18 +66,18 @@ func (c *APIClient) cachedResponse(requestURL, accept string) (cachedResponse, b
 	return entry, true
 }
 
-func (c *APIClient) storeResponse(requestURL, accept string, entry cachedResponse) {
-	cache := c.cacheForRequest()
+func (c *APIClient) storeResponse(cache *responseCache, generation uint64, requestURL, accept, token string, entry cachedResponse) {
 	if cache == nil {
 		return
 	}
+	entry.Namespace = cacheNamespace(c.baseURL, token)
 	data, err := json.Marshal(entry)
 	if err != nil || int64(len(data)) > cache.maxSize {
 		return
 	}
 	c.cacheMu.Lock()
 	defer c.cacheMu.Unlock()
-	if c.cache != cache {
+	if c.cache != cache || c.cacheGeneration != generation {
 		return
 	}
 	if err := os.MkdirAll(cache.dir, 0o700); err != nil {
@@ -103,20 +109,53 @@ func (c *APIClient) storeResponse(requestURL, accept string, entry cachedRespons
 	if err := tmp.Close(); err != nil {
 		return
 	}
-	path := filepath.Join(cache.dir, cacheKey(http.MethodGet, requestURL, accept, c.lang, c.token)+".json")
+	path := filepath.Join(cache.dir, cacheKey(http.MethodGet, requestURL, accept, c.lang, token)+".json")
 	if err := os.Rename(tmpPath, path); err != nil {
 		return
 	}
 	c.pruneCache(cache)
 }
 
-func (c *APIClient) removeCachedResponse(requestURL, accept string) {
-	cache := c.cacheForRequest()
+func (c *APIClient) removeCachedResponse(cache *responseCache, requestURL, accept, token string) {
 	if cache == nil {
 		return
 	}
-	path := filepath.Join(cache.dir, cacheKey(http.MethodGet, requestURL, accept, c.lang, c.token)+".json")
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if c.cache != cache {
+		return
+	}
+	path := filepath.Join(cache.dir, cacheKey(http.MethodGet, requestURL, accept, c.lang, token)+".json")
 	_ = os.Remove(path)
+}
+
+func (c *APIClient) invalidateCacheForToken(token string) {
+	cache, _ := c.cacheState()
+	if cache == nil {
+		return
+	}
+	namespace := cacheNamespace(c.baseURL, token)
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if c.cache != cache {
+		return
+	}
+	c.cacheGeneration++
+	entries, err := os.ReadDir(cache.dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		path := filepath.Join(cache.dir, entry.Name())
+		data, err := os.ReadFile(path)
+		var cached cachedResponse
+		if err != nil || json.Unmarshal(data, &cached) != nil || cached.Namespace == "" || cached.Namespace == namespace {
+			_ = os.Remove(path)
+		}
+	}
 }
 
 func cacheFreshness(headers http.Header, now time.Time, fallback time.Duration) (time.Time, bool, bool, bool) {
@@ -235,5 +274,11 @@ func (c *APIClient) pruneCache(cache *responseCache) {
 func cacheKey(method, requestURL, accept, language, token string) string {
 	tokenHash := sha256.Sum256([]byte(token))
 	digest := sha256.Sum256([]byte(method + "\x00" + requestURL + "\x00" + accept + "\x00" + language + "\x00" + hex.EncodeToString(tokenHash[:])))
+	return hex.EncodeToString(digest[:])
+}
+
+func cacheNamespace(serverURL, token string) string {
+	tokenHash := sha256.Sum256([]byte(token))
+	digest := sha256.Sum256([]byte(strings.TrimRight(serverURL, "/") + "\x00" + hex.EncodeToString(tokenHash[:])))
 	return hex.EncodeToString(digest[:])
 }

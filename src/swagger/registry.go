@@ -10,6 +10,8 @@ import (
 // handler to a copy; routing and every discovery surface consume its metadata.
 type Route struct {
 	Method string
+	// RequestClass selects the request deadline policy; empty means standard.
+	RequestClass string
 	// Kind classifies the route for router inventory, OpenAPI and page registry.
 	Kind string
 	Path string

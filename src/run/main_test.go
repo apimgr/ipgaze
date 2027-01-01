@@ -58,6 +58,34 @@ func TestRuntimeLogWriterKeepsNormalActivityOffConsole(t *testing.T) {
 	}
 }
 
+type fakeSchedulerOverlayHealthManager struct {
+	checkErr     error
+	requestCount int
+}
+
+func (m *fakeSchedulerOverlayHealthManager) HealthCheckContext(context.Context) error {
+	return m.checkErr
+}
+
+func (m *fakeSchedulerOverlayHealthManager) RequestRestartContext(context.Context, error) {
+	m.requestCount++
+}
+
+func TestRunSchedulerOverlayHealthRequestsRestartWithoutWaiting(t *testing.T) {
+	wantErr := errors.New("overlay is unhealthy")
+	manager := &fakeSchedulerOverlayHealthManager{checkErr: wantErr}
+	started := time.Now()
+	if got := runSchedulerOverlayHealth(context.Background(), manager); !errors.Is(got, wantErr) {
+		t.Fatalf("runSchedulerOverlayHealth() error = %v, want %v", got, wantErr)
+	}
+	if manager.requestCount != 1 {
+		t.Fatalf("restart requests = %d, want 1", manager.requestCount)
+	}
+	if elapsed := time.Since(started); elapsed >= time.Second {
+		t.Fatalf("health task waited %s for restart request", elapsed)
+	}
+}
+
 func TestRuntimeLogMessageLevelHonorsExplicitSchedulerSeverity(t *testing.T) {
 	for _, test := range []struct {
 		message string
@@ -108,17 +136,33 @@ func TestPersistUpdateBranchReturnsWriteFailureWithoutChangingConfig(t *testing.
 	}
 }
 
-func TestCheckSchedulerSelfHealthUsesVersionedHealthRouteAndAcceptsMaintenance(t *testing.T) {
+func TestCheckSchedulerSelfHealthUsesBasePathAndVersionedHealthRoute(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v2/server/healthz" {
-			t.Errorf("health path = %q, want /api/v2/server/healthz", r.URL.Path)
+		if r.URL.Path != "/mounted/api/v2/server/healthz" {
+			t.Errorf("health path = %q, want /mounted/api/v2/server/healthz", r.URL.Path)
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
 
-	if err := checkSchedulerSelfHealth(context.Background(), server.Listener, false, "v2"); err != nil {
+	if err := checkSchedulerSelfHealth(context.Background(), server.Listener, false, "/mounted/", "v2"); err != nil {
 		t.Fatalf("maintenance health response should succeed: %v", err)
+	}
+}
+
+func TestCheckSchedulerSelfHealthDoesNotRetryFailedResponse(t *testing.T) {
+	requests := make(chan struct{}, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- struct{}{}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	if err := checkSchedulerSelfHealth(context.Background(), server.Listener, false, "", "v1"); err == nil {
+		t.Fatal("HTTP 500 health response succeeded")
+	}
+	if got := len(requests); got != 1 {
+		t.Fatalf("health check requests = %d, want exactly one GET", got)
 	}
 }
 
@@ -130,7 +174,7 @@ func TestCheckSchedulerSelfHealthHonorsCanceledContext(t *testing.T) {
 	defer listener.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := checkSchedulerSelfHealth(ctx, listener, false, "v1"); !errors.Is(err, context.Canceled) {
+	if err := checkSchedulerSelfHealth(ctx, listener, false, "", "v1"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("checkSchedulerSelfHealth() error = %v, want context.Canceled", err)
 	}
 }
@@ -263,8 +307,7 @@ func TestCleanupSecurityDataRetentionAndRetiredKeys(t *testing.T) {
 	for _, report := range []struct {
 		id       string
 		closedAt any
-	}{{"expired", now.Add(-48 * time.Hour)}, {"recent", now.Add(-12 * time.Hour)}, {"open", nil},
-		{"unix-expired", now.Add(-48 * time.Hour).Unix()}, {"unix-recent", now.Add(-12 * time.Hour).Unix()}} {
+	}{{"expired", now.Add(-48 * time.Hour)}, {"recent", now.Add(-12 * time.Hour)}, {"open", nil}} {
 		if _, err := conn.Exec(`INSERT INTO security_reports (tracking_id, id_window, closed_at) VALUES (?, 0, ?)`, report.id, report.closedAt); err != nil {
 			t.Fatal(err)
 		}
@@ -316,8 +359,8 @@ func TestCleanupSecurityDataRetentionAndRetiredKeys(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(ids, ","); got != "open,recent,unix-recent" {
-		t.Fatalf("remaining reports = %q, want open,recent,unix-recent", got)
+	if got := strings.Join(ids, ","); got != "open,recent" {
+		t.Fatalf("remaining reports = %q, want open,recent", got)
 	}
 	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
 		t.Fatalf("expired retired key stat error = %v, want not-exist", err)
@@ -419,14 +462,14 @@ func TestCheckEarlyPIDFileUsesMergedDropIns(t *testing.T) {
 	}
 	root := t.TempDir()
 	configPath := filepath.Join(root, "server.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  pid: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("server:\n  pid_file: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dropinDir := filepath.Join(root, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "10-disable.yml"), []byte("server:\n  pid: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-disable.yml"), []byte("server:\n  pid_file: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pidPath := filepath.Join(root, "ipgaze.pid")
@@ -447,7 +490,7 @@ func TestCheckEarlyPIDFileRejectsRunningInstanceBeforeFullLoad(t *testing.T) {
 	}
 	root := t.TempDir()
 	configPath := filepath.Join(root, "server.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  pid: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("server:\n  pid_file: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pidPath := filepath.Join(root, "ipgaze.pid")
@@ -525,7 +568,7 @@ func TestRejectUnexpectedServerArgs(t *testing.T) {
 		t.Fatalf("scheduler run args: %v", err)
 	}
 	err := rejectUnexpectedServerArgs([]string{"unknown", "extra"}, false)
-	if ExitCode(err, 1) != exUsage || !strings.Contains(err.Error(), `"unknown"`) {
+	if ResolveExitCode(err, 1) != exUsage || !strings.Contains(err.Error(), `"unknown"`) {
 		t.Fatalf("unexpected args error = %v, want usage error naming first argument", err)
 	}
 }
@@ -553,17 +596,20 @@ func TestStatusProbeUsesTLSOnlyForSingleHTTPSListener(t *testing.T) {
 func TestResolveListenerAddresses(t *testing.T) {
 	tests := []struct {
 		name, address, portSpec, wantHTTP, wantHTTPS string
-		configuredSSL                                bool
+		configuredSSL                                config.SSLMode
+		autoTLS                                      bool
 		wantSSLEnabled                               bool
 	}{
 		{name: "single HTTP", address: "127.0.0.1", portSpec: "8080", wantHTTP: "127.0.0.1:8080"},
 		{name: "single port 443 is HTTPS only", address: "127.0.0.1", portSpec: "443", wantHTTPS: "127.0.0.1:443", wantSSLEnabled: true},
-		{name: "configured SSL uses selected port", address: "127.0.0.1", portSpec: "8080", wantHTTPS: "127.0.0.1:8080", configuredSSL: true, wantSSLEnabled: true},
+		{name: "configured SSL uses selected port", address: "127.0.0.1", portSpec: "8080", wantHTTPS: "127.0.0.1:8080", configuredSSL: config.SSLModeTrue, wantSSLEnabled: true},
+		{name: "auto without certificate uses HTTP", address: "127.0.0.1", portSpec: "8080", configuredSSL: config.SSLModeAuto, wantHTTP: "127.0.0.1:8080"},
+		{name: "auto with certificate uses HTTPS", address: "127.0.0.1", portSpec: "8080", configuredSSL: config.SSLModeAuto, autoTLS: true, wantHTTPS: "127.0.0.1:8080", wantSSLEnabled: true},
 		{name: "dual ports", address: "127.0.0.1", portSpec: "8080,8443", wantHTTP: "127.0.0.1:8080", wantHTTPS: "127.0.0.1:8443", wantSSLEnabled: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			gotHTTP, gotHTTPS, gotSSLEnabled := resolveListenerAddresses(test.address, test.portSpec, test.configuredSSL)
+			gotHTTP, gotHTTPS, gotSSLEnabled := resolveListenerAddresses(test.address, test.portSpec, test.configuredSSL, test.autoTLS)
 			if gotHTTP != test.wantHTTP || gotHTTPS != test.wantHTTPS || gotSSLEnabled != test.wantSSLEnabled {
 				t.Errorf("resolveListenerAddresses() = (%q, %q, %t), want (%q, %q, %t)", gotHTTP, gotHTTPS, gotSSLEnabled, test.wantHTTP, test.wantHTTPS, test.wantSSLEnabled)
 			}
@@ -725,16 +771,18 @@ func TestApplyResolvedDebugModeUsesFinalModeAndPrecedence(t *testing.T) {
 		debugFlag     bool
 		debugEnvValue string
 		debugEnvSet   bool
+		impliedDebug  bool
 		want          string
 		wantSet       bool
 		wantDebug     bool
 	}{
-		{name: "debug mode defaults on", mode: "debug", want: "true", wantSet: true, wantDebug: true},
+		{name: "debug mode from CLI or environment defaults on", mode: "debug", impliedDebug: true, want: "true", wantSet: true, wantDebug: true},
+		{name: "persisted debug mode does not enable debug flag", mode: "debug"},
 		{name: "production mode clears implied debug", mode: "production"},
-		{name: "explicit environment false", mode: "debug", debugEnvValue: "false", debugEnvSet: true, want: "false", wantSet: true},
+		{name: "explicit environment false", mode: "debug", debugEnvValue: "false", debugEnvSet: true, impliedDebug: true, want: "false", wantSet: true},
 		{name: "explicit environment true", mode: "production", debugEnvValue: "yes", debugEnvSet: true, want: "yes", wantSet: true, wantDebug: true},
-		{name: "invalid environment ignored", mode: "debug", debugEnvValue: "not-a-boolean", debugEnvSet: true, want: "not-a-boolean", wantSet: true, wantDebug: true},
-		{name: "flag false wins", mode: "debug", debugFlagSet: true, want: "false", wantSet: true},
+		{name: "invalid environment uses explicit mode default", mode: "debug", debugEnvValue: "not-a-boolean", debugEnvSet: true, impliedDebug: true, want: "not-a-boolean", wantSet: true, wantDebug: true},
+		{name: "flag false wins", mode: "debug", debugFlagSet: true, impliedDebug: true, want: "false", wantSet: true},
 		{name: "flag true wins", mode: "production", debugFlagSet: true, debugFlag: true, want: "true", wantSet: true, wantDebug: true},
 	}
 	for _, test := range tests {
@@ -743,7 +791,7 @@ func TestApplyResolvedDebugModeUsesFinalModeAndPrecedence(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Unsetenv("DEBUG") })
-			if err := applyResolvedDebugMode(test.mode, test.debugFlagSet, test.debugFlag, test.debugEnvValue, test.debugEnvSet); err != nil {
+			if err := applyResolvedDebugMode(test.mode, test.debugFlagSet, test.debugFlag, test.debugEnvValue, test.debugEnvSet, test.impliedDebug); err != nil {
 				t.Fatalf("applyResolvedDebugMode: %v", err)
 			}
 			got, gotSet := os.LookupEnv("DEBUG")
@@ -1177,7 +1225,8 @@ func captureStdout(fn func()) string {
 	_ = w.Close()
 	os.Stdout = old
 	var buf bytes.Buffer
-	io.Copy(&buf, r) //nolint:errcheck
+	//nolint:errcheck
+	io.Copy(&buf, r)
 	return buf.String()
 }
 
@@ -1225,7 +1274,6 @@ func TestEarlyUsageErrorIncludesLocalizedHint(t *testing.T) {
 func TestSMTPFromDefaultsUsePublicApplicationIdentity(t *testing.T) {
 	t.Setenv("DOMAIN", "app.example.com")
 	cfg := config.DefaultConfig()
-	cfg.Server.FQDN = "reference-only.example.test"
 	cfg.Server.Branding.Title = "Example"
 	from, name := smtpFromDefaults(cfg)
 	if from != "no-reply@app.example.com" || name != "Example" {
@@ -1248,7 +1296,7 @@ func TestSMTPDefaultFromAddressRequiresResolvedFQDN(t *testing.T) {
 func TestValidateStartupDNSCredentialsWhenDNSChallengeSelected(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.SSL.LetsEncrypt.Challenge = "dns-01"
-	if err := validateStartupDNSCredentials(cfg); err == nil || !strings.Contains(err.Error(), "no dns_provider configured") {
+	if err := validateStartupDNSCredentials(cfg); err == nil || !strings.Contains(err.Error(), "no DNS provider configured") {
 		t.Fatalf("DNS-01 startup validation error = %v, want missing-provider error", err)
 	}
 
@@ -1261,7 +1309,6 @@ func TestValidateStartupDNSCredentialsWhenDNSChallengeSelected(t *testing.T) {
 func TestResolveCertificateDomainsUsesResolvedHostAndAllConfiguredDomains(t *testing.T) {
 	t.Setenv("DOMAIN", "app.example.test,api.example.test")
 	cfg := config.DefaultConfig()
-	cfg.Server.FQDN = "reference-only.example.test"
 	domains := resolveCertificateDomains(cfg)
 	contains := func(want string) bool {
 		for _, domain := range domains {
@@ -1276,22 +1323,17 @@ func TestResolveCertificateDomainsUsesResolvedHostAndAllConfiguredDomains(t *tes
 			t.Errorf("certificate domains %v do not include DOMAIN value %q", domains, want)
 		}
 	}
-	if contains(cfg.Server.FQDN) {
-		t.Fatalf("certificate domains use reference-only server.fqdn: %v", domains)
-	}
-
 	cfg.Server.SSL.LetsEncrypt.Domains = []string{"cert.example.test", "www.cert.example.test"}
-	if got := resolveCertificateDomains(cfg); len(got) != 2 || got[0] != "cert.example.test" || got[1] != "www.cert.example.test" {
-		t.Fatalf("explicit certificate domains = %v, want configured order", got)
+	if got := resolveCertificateDomains(cfg); len(got) != 4 || got[0] != "app.example.test" || got[1] != "api.example.test" || got[2] != "cert.example.test" || got[3] != "www.cert.example.test" {
+		t.Fatalf("certificate domains = %v, want DOMAIN hosts followed by configured extras", got)
 	}
 }
 
 func TestOperatorEmailUsesAdminOnlyAndResolvedApplicationHost(t *testing.T) {
 	t.Setenv("DOMAIN", "app.example.com")
 	cfg := config.DefaultConfig()
-	cfg.Server.FQDN = "reference-only.example.test"
-	cfg.Server.BaseURL = "/ipgaze/"
-	cfg.Server.SSL.Enabled = true
+	cfg.Server.BasePath = "/ipgaze/"
+	cfg.Server.SSL.Enabled = config.SSLModeTrue
 	cfg.Notify.Email.From.Email = "no-reply@app.example.com"
 	if got := operatorRecipients(cfg); len(got) != 1 || got[0] != "webmaster@app.example.com" {
 		t.Fatalf("default recipients = %v, want FQDN-derived admin mailbox", got)
@@ -1313,7 +1355,7 @@ func TestOperatorEmailUsesAdminOnlyAndResolvedApplicationHost(t *testing.T) {
 
 func TestAbuseDetectionEmailIgnoresIPBlockedSettingAndRedactsIdentity(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Notify.Email.Events.IPBlocked = false
+	cfg.Notify.Email.Events = cfg.Notify.Email.Events.Set("ip_blocked", false)
 	called := 0
 	if !sendAbuseDetectionEmail(cfg, func(template string, vars map[string]string) bool {
 		called++
@@ -1347,7 +1389,7 @@ func TestConfiguredIPBlockEmailRespectsIPBlockedSetting(t *testing.T) {
 	if called != 0 {
 		t.Fatalf("sender called %d times while events.ip_blocked is disabled", called)
 	}
-	cfg.Notify.Email.Events.IPBlocked = true
+	cfg.Notify.Email.Events = cfg.Notify.Email.Events.Set("ip_blocked", true)
 	if !sendConfiguredIPBlockedEmail(cfg, "198.51.100.12", func(template string, vars map[string]string) bool {
 		called++
 		if template != "security_alert" || vars["event"] != "IP blocked" || vars["ip"] != "198.51.100.12" {
@@ -1482,7 +1524,7 @@ func TestScheduledTaskEmailCooldownSerializesConcurrentFailures(t *testing.T) {
 
 func TestSSLRenewedNotificationRequiresRenewalAndConfiguration(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Notify.Email.Events.SSLRenewed = true
+	cfg.Notify.Email.Events = cfg.Notify.Email.Events.Set("ssl_renewed", true)
 	vars := map[string]string{"certificate_domain": "example.test", "valid_until": "2030-01-01"}
 	calls := 0
 	send := func(template string, got map[string]string) bool {
@@ -1504,7 +1546,7 @@ func TestSSLRenewedNotificationRequiresRenewalAndConfiguration(t *testing.T) {
 	if sendSSLRenewedNotification(cfg, false, true, vars, send) {
 		t.Fatal("notification sent without a successful renewal")
 	}
-	cfg.Notify.Email.Events.SSLRenewed = false
+	cfg.Notify.Email.Events = cfg.Notify.Email.Events.Set("ssl_renewed", false)
 	if sendSSLRenewedNotification(cfg, true, true, vars, send) {
 		t.Fatal("notification sent while disabled")
 	}
@@ -1724,7 +1766,7 @@ func TestCommandHelpTranslationsAndLocalizedServiceStatus(t *testing.T) {
 	if strings.Contains(staticHelp, statusHeading) {
 		t.Fatalf("static service help retained dynamic status heading: %q", staticHelp)
 	}
-	status := formatServiceHelpStatus("fr", svcmgr.StatusInfo{
+	status := formatServiceHelpStatus("fr", svcmgr.SystemServiceStatusInfo{
 		Available: true,
 		Installed: true,
 		State:     "running",
@@ -1785,7 +1827,7 @@ func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
 		"cli.scheduler_status_interrupted", "cli.error_invalid_command",
 		"cli.error_load_configuration", "cli.error_runtime", "cli.status_ok",
 		"cli.status_failed", "cli.status_unhealthy", "cli.setup_denied", "cli.setup_recovery",
-		"cli.color_invalid", "cli.security_help", "cli.security_updated", "cli.security_adopt_done", "cli.security_adopt_cancelled", "cli.security_adopt_mysql_retained", "cli.token_kind_primary", "cli.security_invalid_filter", "cli.security_invalid_update", "cli.compliance_report",
+		"cli.color_invalid", "cli.security_help", "cli.security_updated", "cli.token_kind_primary", "cli.security_invalid_filter", "cli.security_invalid_update", "cli.compliance_report",
 		"cli.compliance_usage", "cli.token_usage", "cli.data_usage", "cli.mode_current", "cli.token_status_active",
 		"cli.backup_done", "cli.backup_check_archive_exists", "cli.backup_status_pass", "cli.backup_test_error",
 		"cli.restore_warning", "cli.restore_done", "cli.shell_help", "cli.shell_unknown", "cli.maintenance_help", "cli.maintenance_unknown", "cli.setup_failed", "cli.data_owner_resolution_failed",
@@ -1807,6 +1849,7 @@ func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
 		"cli.service_status_disabled", "cli.service_status_enabled", "cli.service_status_unknown",
 		"cli.service_uninstall_confirm", "cli.service_operation_aborted", "cli.windows_daemon_warning",
 		"cli.windows_service_hint", "cli.service_user_installed", "cli.service_user_uninstalled",
+		"cli.service_user_unavailable",
 		"cli.service_user_launch_agent_installed", "cli.service_user_launch_agent_uninstalled",
 		"cli.service_installed", "cli.service_binary_installed", "cli.service_uninstalled_delete_binary",
 		"cli.service_windows_installed", "cli.service_delete_warning", "cli.service_error_detail",
@@ -1976,7 +2019,7 @@ func TestPrintShellCompletions_PowerShell(t *testing.T) {
 func TestPrintShellCompletionsRejectsPOSIXShells(t *testing.T) {
 	for _, shell := range []string{"sh", "dash", "ksh"} {
 		err := printShellCompletions("testbin", shell, "en")
-		if err == nil || ExitCode(err, 0) != 2 {
+		if err == nil || ResolveExitCode(err, 0) != 2 {
 			t.Errorf("printShellCompletions(%q) error = %v, want exit code 2", shell, err)
 		}
 		if err != nil && !strings.Contains(err.Error(), "no programmable completion") {
@@ -2085,7 +2128,7 @@ func TestStartupBannerUsesConfiguredURLResolver(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = "development"
 	cfg.Server.Port = "8080,8443"
-	cfg.Server.BaseURL = "/mounted/"
+	cfg.Server.BasePath = "/mounted/"
 	netutil.ConfigureURLResolver(cfg)
 	got, ok := netutil.BuildStartupURL("")
 	if !ok || got != "https://example.test:8443/mounted" {
@@ -2116,16 +2159,28 @@ func TestStartupBannerUsesConfiguredURLResolver(t *testing.T) {
 }
 
 func TestSchedulerConfigFromConfig(t *testing.T) {
-	cfg := config.ScheduleConfig{Timezone: "Asia/Tokyo", CatchUpWindow: "45m"}
+	cfg := config.ScheduleConfig{Timezone: "Asia/Tokyo"}
 	got := schedulerConfigFromConfig(cfg)
-	if got.Timezone != cfg.Timezone || got.CatchUpWindow != 45*time.Minute {
-		t.Fatalf("scheduler config = (%q, %s), want (%q, 45m)", got.Timezone, got.CatchUpWindow, cfg.Timezone)
+	if got.Timezone != cfg.Timezone || got.CatchUpWindow != scheduler.DefaultConfig().CatchUpWindow {
+		t.Fatalf("scheduler config = (%q, %s), want (%q, fixed default %s)", got.Timezone, got.CatchUpWindow, cfg.Timezone, scheduler.DefaultConfig().CatchUpWindow)
 	}
+}
 
-	cfg.CatchUpWindow = "invalid"
-	got = schedulerConfigFromConfig(cfg)
-	if got.CatchUpWindow != scheduler.DefaultConfig().CatchUpWindow {
-		t.Fatalf("invalid catch-up window = %s, want default %s", got.CatchUpWindow, scheduler.DefaultConfig().CatchUpWindow)
+func TestPublicIPRefreshEnabledControlsStartupAndScheduledRuns(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		config config.PublicIPRefreshTaskConfig
+		want   bool
+	}{
+		{name: "unset defaults enabled", want: true},
+		{name: "enabled", config: config.PublicIPRefreshTaskConfig{Enabled: boolPointer(true)}, want: true},
+		{name: "disabled", config: config.PublicIPRefreshTaskConfig{Enabled: boolPointer(false)}, want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := publicIPRefreshEnabled(tt.config); got != tt.want {
+				t.Fatalf("publicIPRefreshEnabled() = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -2152,6 +2207,7 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	cookieKeyTask := &scheduler.Task{ID: "cookie_key_rotation", Name: "Cookie Key Rotation", Schedule: "20 3 * * *", Enabled: true, Fn: func(ctx context.Context) error { return nil }}
 	hourlyTask := &scheduler.Task{ID: "backup_hourly", Name: "Hourly Backup", Schedule: "@hourly", Skippable: true, Fn: func(ctx context.Context) error { return nil }}
 	geoIPTask := &scheduler.Task{ID: "geoip_update", Name: "GeoIP Update", Schedule: "0 3 * * 0", Enabled: true, Skippable: true, Fn: func(ctx context.Context) error { return nil }}
+	publicIPTask := &scheduler.Task{ID: "public_ip_refresh", Name: "Public IP Refresh", Schedule: "@every 12h", Enabled: true, Skippable: true, Fn: func(ctx context.Context) error { return nil }}
 	healthProbeTask := &scheduler.Task{ID: "health_probe", Name: "Health Probe", Schedule: "@every 30s", Enabled: true, Fn: func(ctx context.Context) error { return nil }}
 	if err := sched.AddTask(sslTask); err != nil {
 		t.Fatalf("AddTask ssl_renewal: %v", err)
@@ -2165,31 +2221,28 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	if err := sched.AddTask(geoIPTask); err != nil {
 		t.Fatalf("AddTask geoip_update: %v", err)
 	}
+	if err := sched.AddTask(publicIPTask); err != nil {
+		t.Fatalf("AddTask public_ip_refresh: %v", err)
+	}
 	if err := sched.AddTask(healthProbeTask); err != nil {
 		t.Fatalf("AddTask health_probe: %v", err)
 	}
-	sslEnabled := false
-	sslRetry := true
 	hourlyEnabled := true
 	geoIPEnabled := false
+	publicIPEnabled := false
 	cfg := config.DefaultConfig()
-	cfg.Scheduler.SSLRenewal = config.TaskScheduleConfig{
-		Schedule: "@every 45m", Enabled: &sslEnabled, RetryOnFail: &sslRetry, RetryDelay: "7m", Timeout: "2h",
-	}
-	cfg.Scheduler.CookieKeyRotation = config.TaskScheduleConfig{Schedule: "@every 2h", Enabled: &sslEnabled}
 	cfg.Scheduler.BackupHourly = config.TaskScheduleConfig{Schedule: "@every 2h", Enabled: &hourlyEnabled}
 	cfg.Scheduler.GeoIPUpdate = config.TaskScheduleConfig{Enabled: &geoIPEnabled}
-	healthProbeEnabled := false
-	cfg.Scheduler.HealthProbe = config.TaskScheduleConfig{Schedule: "@every 45s", Enabled: &healthProbeEnabled}
+	cfg.Scheduler.PublicIPRefresh.Enabled = &publicIPEnabled
 	if err := configureSchedulerTasks(sched, cfg.Scheduler.ScheduleTasksConfig); err != nil {
 		t.Fatalf("configureSchedulerTasks with overrides: %v", err)
 	}
 	states := sched.Status()
-	if state := states["ssl_renewal"]; state.Schedule != "@every 45m" || !state.Enabled || sslTask.Timeout != 2*time.Hour {
-		t.Fatalf("SSL renewal state = %+v with timeout %s, want custom schedule, required enabled state, and 2h timeout", state, sslTask.Timeout)
+	if state := states["ssl_renewal"]; state.Schedule != "0 3 * * *" || !state.Enabled || sslTask.Timeout != time.Hour {
+		t.Fatalf("SSL renewal state = %+v with timeout %s, want fixed schedule and timeout", state, sslTask.Timeout)
 	}
-	if state := states["cookie_key_rotation"]; state.Schedule != "@every 2h" || state.Enabled {
-		t.Fatalf("cookie key rotation state = %+v, want custom schedule and disabled override", state)
+	if state := states["cookie_key_rotation"]; state.Schedule != "20 3 * * *" || !state.Enabled {
+		t.Fatalf("cookie key rotation state = %+v, want fixed schedule and enabled state", state)
 	}
 	if state := states["backup_hourly"]; state.Schedule != "@every 2h" || !state.Enabled {
 		t.Fatalf("hourly backup state = %+v, want custom enabled schedule", state)
@@ -2197,8 +2250,20 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	if state := states["geoip_update"]; state.Enabled {
 		t.Fatalf("GeoIP update state = %+v, want disabled skippable task", state)
 	}
-	if state := states["health_probe"]; state.Schedule != "@every 45s" || !state.Enabled {
-		t.Fatalf("health probe state = %+v, want custom schedule and required enabled state", state)
+	if state := states["public_ip_refresh"]; state.Enabled {
+		t.Fatalf("public IP refresh state = %+v, want disabled config override", state)
+	}
+	if err := sched.EnableTask("public_ip_refresh"); err != nil {
+		t.Fatalf("EnableTask(public_ip_refresh): %v", err)
+	}
+	if err := sched.DisableTask("public_ip_refresh"); err != nil {
+		t.Fatalf("DisableTask(public_ip_refresh): %v", err)
+	}
+	if state := sched.Status()["public_ip_refresh"]; state.Enabled {
+		t.Fatalf("public IP refresh state after CLI disable = %+v, want disabled", state)
+	}
+	if state := states["health_probe"]; state.Schedule != "@every 30s" || !state.Enabled {
+		t.Fatalf("health probe state = %+v, want fixed schedule and required enabled state", state)
 	}
 
 	if err := configureSchedulerTasks(sched, config.ScheduleTasksConfig{}); err != nil {
@@ -2219,6 +2284,23 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	}
 	if state := states["health_probe"]; state.Schedule != "@every 30s" || !state.Enabled {
 		t.Fatalf("health probe after reset = %+v, want built-in required schedule", state)
+	}
+	if state := states["public_ip_refresh"]; state.Schedule != "@every 12h" || !state.Enabled {
+		t.Fatalf("public IP refresh after reset = %+v, want fixed schedule and enabled default", state)
+	}
+}
+
+func TestSchedulerTaskInventoryExcludesUnspecifiedTasks(t *testing.T) {
+	for _, definition := range schedulerTaskDefinitions() {
+		if definition.id == "threat_update" || definition.id == "health_dataset_refresh" {
+			t.Fatalf("scheduler task inventory includes unspecified task %q", definition.id)
+		}
+	}
+	if got := defaultTaskSchedule("health_probe"); got != "@every 30s" {
+		t.Fatalf("health_probe schedule = %q, want @every 30s", got)
+	}
+	if got := taskTimeout("health_probe", config.TaskScheduleConfig{}); got != 15*time.Second {
+		t.Fatalf("health_probe timeout = %s, want 15s", got)
 	}
 }
 
@@ -2367,7 +2449,7 @@ func (writer maintenanceConfigFailWriter) Write([]byte) (int, error) {
 
 func TestWriteMaintenanceConfigShowsSanitizedConfigAndSources(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  port: \"8080\"\n  token: secret-token-value\n  branding:\n    title: appxxxxxname\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  port: \"8080\"\n  operator_token: secret-token-value\n  branding:\n    title: appxxxxxname\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.LoadConfigFromFile(path)
@@ -2382,7 +2464,7 @@ func TestWriteMaintenanceConfigShowsSanitizedConfigAndSources(t *testing.T) {
 	if !strings.Contains(got, "source: file (") || !strings.Contains(got, "source: default") {
 		t.Fatalf("configuration source labels missing: %s", got)
 	}
-	if !strings.Contains(got, "token: '********'") || strings.Contains(got, "secret-token-value") {
+	if !strings.Contains(got, "operator_token: '********'") || strings.Contains(got, "secret-token-value") {
 		t.Fatalf("configuration secret was not sanitized: %s", got)
 	}
 	if !strings.Contains(got, "title: appxxxxxname") {
@@ -2455,7 +2537,7 @@ func TestShellOutputErrorsUseEXIOERR(t *testing.T) {
 	}()
 	for _, command := range []string{"completions", "init"} {
 		err := handleShellCommand(command, "ipgaze", "en")
-		if ExitCode(err, 0) != exIoErr || !errors.Is(err, io.ErrClosedPipe) {
+		if ResolveExitCode(err, 0) != exIoErr || !errors.Is(err, io.ErrClosedPipe) {
 			t.Errorf("handleShellCommand(%q) = %v, want EX_IOERR wrapping closed pipe", command, err)
 		}
 	}

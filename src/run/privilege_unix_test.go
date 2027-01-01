@@ -165,6 +165,50 @@ func TestReservedSystemIDs_ContainsDocumentedRanges(t *testing.T) {
 	}
 }
 
+func TestFindAvailableIDRequiresDefinitiveUnusedUIDAndGID(t *testing.T) {
+	unknownUID := func(string) (*user.User, error) { return nil, user.UnknownUserIdError(899) }
+	unknownGID := func(string) (*user.Group, error) { return nil, user.UnknownGroupIdError("899") }
+	usedUID := func(id string) (*user.User, error) {
+		if id == "899" {
+			return &user.User{Uid: id}, nil
+		}
+		return nil, user.UnknownUserIdError(898)
+	}
+	usedGID := func(id string) (*user.Group, error) {
+		if id == "899" {
+			return &user.Group{Gid: id}, nil
+		}
+		return nil, user.UnknownGroupIdError(id)
+	}
+
+	id, err := findAvailableID(899, 898, nil, unknownUID, unknownGID, "no free ID")
+	if err != nil || id != 899 {
+		t.Fatalf("known-unused ID = (%d, %v), want (899, nil)", id, err)
+	}
+	id, err = findAvailableID(899, 898, nil, usedUID, unknownGID, "no free ID")
+	if err != nil || id != 898 {
+		t.Fatalf("used UID should skip ID: got (%d, %v), want (898, nil)", id, err)
+	}
+	id, err = findAvailableID(899, 898, nil, unknownUID, usedGID, "no free ID")
+	if err != nil || id != 898 {
+		t.Fatalf("used GID should skip ID: got (%d, %v), want (898, nil)", id, err)
+	}
+
+	lookupErr := errors.New("NSS unavailable")
+	id, err = findAvailableID(899, 898, nil, func(string) (*user.User, error) {
+		return nil, lookupErr
+	}, unknownGID, "no free ID")
+	if id != 0 || !errors.Is(err, lookupErr) {
+		t.Fatalf("UID lookup failure = (%d, %v), want wrapped NSS error", id, err)
+	}
+	id, err = findAvailableID(899, 898, nil, unknownUID, func(string) (*user.Group, error) {
+		return nil, lookupErr
+	}, "no free ID")
+	if id != 0 || !errors.Is(err, lookupErr) {
+		t.Fatalf("GID lookup failure = (%d, %v), want wrapped NSS error", id, err)
+	}
+}
+
 func TestFindAvailableSystemID_ReturnsIDInSafeRange(t *testing.T) {
 	id, err := findAvailableSystemID()
 	if err != nil {
@@ -197,6 +241,72 @@ func TestFindAvailableMacOSSystemID_ReturnsIDInSafeRange(t *testing.T) {
 	}
 	if _, lookupErr := user.LookupGroupId(strconv.Itoa(id)); lookupErr == nil {
 		t.Errorf("findAvailableMacOSSystemID() = %d, but GID already in use", id)
+	}
+}
+
+func TestEnsureServiceAccountIdentityCreatesIndependentEntries(t *testing.T) {
+	t.Run("create user in existing group", func(t *testing.T) {
+		created := false
+		uid, gid, userCreated, groupCreated, err := ensureServiceAccountIdentity(
+			"ipgaze", false, 0, 0, true, 450,
+			func(int) (bool, error) { return true, nil },
+			func(int) (bool, error) { return false, nil },
+			func() (int, error) { t.Fatal("find ID called with existing group"); return 0, nil },
+			func(int) error { t.Fatal("create group called with existing group"); return nil },
+			func(gotUID, gotGID int) error {
+				created = gotUID == 450 && gotGID == 450
+				return nil
+			},
+			func(int) error { t.Fatal("create pair called with existing group"); return nil },
+		)
+		if err != nil || uid != 450 || gid != 450 || !userCreated || groupCreated || !created {
+			t.Fatalf("identity = (%d, %d, %t, %t, %v), created=%t", uid, gid, userCreated, groupCreated, err, created)
+		}
+	})
+
+	t.Run("create group at existing user's primary GID", func(t *testing.T) {
+		created := 0
+		uid, gid, userCreated, groupCreated, err := ensureServiceAccountIdentity(
+			"ipgaze", true, 430, 431, false, 0,
+			func(int) (bool, error) { t.Fatal("UID lookup called for existing user"); return false, nil },
+			func(id int) (bool, error) { return id == 431, nil },
+			func() (int, error) { t.Fatal("find ID called for existing user"); return 0, nil },
+			func(id int) error { created = id; return nil },
+			func(int, int) error { t.Fatal("create user called for existing user"); return nil },
+			func(int) error { t.Fatal("create pair called for existing user"); return nil },
+		)
+		if err != nil || uid != 430 || gid != 431 || userCreated || !groupCreated || created != 431 {
+			t.Fatalf("identity = (%d, %d, %t, %t, %v), created GID=%d", uid, gid, userCreated, groupCreated, err, created)
+		}
+	})
+}
+
+func TestEnsureServiceAccountIdentityRefusesOccupiedIDs(t *testing.T) {
+	createCalled := false
+	uid, gid, userCreated, groupCreated, err := ensureServiceAccountIdentity(
+		"ipgaze", false, 0, 0, true, 450,
+		func(int) (bool, error) { return false, nil },
+		func(int) (bool, error) { return false, nil },
+		func() (int, error) { t.Fatal("find ID called with existing group"); return 0, nil },
+		func(int) error { createCalled = true; return nil },
+		func(int, int) error { createCalled = true; return nil },
+		func(int) error { createCalled = true; return nil },
+	)
+	if err == nil || uid != 0 || gid != 0 || userCreated || groupCreated || createCalled {
+		t.Fatalf("conflicting group identity = (%d, %d, %t, %t, %v), createCalled=%t", uid, gid, userCreated, groupCreated, err, createCalled)
+	}
+	createCalled = false
+	uid, gid, userCreated, groupCreated, err = ensureServiceAccountIdentity(
+		"ipgaze", true, 430, 431, false, 0,
+		func(int) (bool, error) { t.Fatal("UID lookup called for existing user"); return false, nil },
+		func(int) (bool, error) { return false, nil },
+		func() (int, error) { t.Fatal("find ID called for existing user"); return 0, nil },
+		func(int) error { createCalled = true; return nil },
+		func(int, int) error { createCalled = true; return nil },
+		func(int) error { createCalled = true; return nil },
+	)
+	if err == nil || uid != 0 || gid != 0 || userCreated || groupCreated || createCalled {
+		t.Fatalf("conflicting primary GID = (%d, %d, %t, %t, %v), createCalled=%t", uid, gid, userCreated, groupCreated, err, createCalled)
 	}
 }
 

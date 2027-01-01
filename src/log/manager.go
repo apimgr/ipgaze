@@ -4,9 +4,12 @@
 package log
 
 import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,24 +35,15 @@ type LogFileConfig struct {
 	Custom string `yaml:"custom"`
 	// Rotate is the rotation policy: "daily", "weekly", "monthly", "NMB", combined.
 	Rotate string `yaml:"rotate"`
-	// Keep is the retention policy: "none", "N", "Nd", "Nw", "Nm", "forever".
+	// Keep is the retention policy: none, a count, a duration, or forever.
 	Keep string `yaml:"keep"`
-}
-
-// AuditEventFilter configures which event categories appear in audit.log.
-type AuditEventFilter struct {
-	Configuration bool `yaml:"configuration"`
-	Security      bool `yaml:"security"`
-	Backup        bool `yaml:"backup"`
-	Server        bool `yaml:"server"`
 }
 
 // AuditLogConfig extends LogFileConfig with audit-specific options.
 type AuditLogConfig struct {
 	LogFileConfig    `yaml:",inline"`
-	Compress         bool             `yaml:"compress"`
-	Events           AuditEventFilter `yaml:"events"`
-	IncludeUserAgent bool             `yaml:"include_user_agent"`
+	IncludeUserAgent bool `yaml:"include_user_agent"`
+	IncludeClientIP  bool `yaml:"-"`
 }
 
 // AuditEvent is the canonical structured event written to audit.log per AI.md PART 11.
@@ -113,6 +107,8 @@ type writer struct {
 	// dir and filename locate the active file so it can be renamed on rotation.
 	dir      string
 	filename string
+	// archiveDir separates retained history from active files.
+	archiveDir string
 	// format is the resolved output format for this file.
 	format string
 	custom string
@@ -189,6 +185,7 @@ func (w *writer) replace(next *writer) {
 	next.file = nil
 	w.dir = next.dir
 	w.filename = next.filename
+	w.archiveDir = next.archiveDir
 	w.format = next.format
 	w.size = next.size
 	w.opened = next.opened
@@ -209,6 +206,8 @@ type Manager struct {
 	logDir string
 	// program is the process name used in syslog and CEF records.
 	program string
+	// vendorName is the product vendor recorded in OCSF metadata and CEF headers.
+	vendorName string
 	// version is the product version used in CEF records.
 	version               string
 	access                *writer
@@ -224,6 +223,7 @@ type Manager struct {
 	remote                *remoteDelivery
 	includeRemoteDebug    bool
 	includeAuditUserAgent bool
+	includeAuditClientIP  bool
 	auditChainMu          sync.Mutex
 	auditHash             string
 	pendingAuditChain     *auditChainBreak
@@ -260,6 +260,7 @@ func openWriter(logDir string, cfg LogFileConfig, defaultFormat string, compress
 	w.file = f
 	w.dir = logDir
 	w.filename = cfg.Filename
+	w.archiveDir = filepath.Join(logDir, "old")
 	w.rotate = parseRotate(cfg.Rotate)
 	w.keep = parseKeep(cfg.Keep)
 	w.compress = compress
@@ -294,8 +295,12 @@ func rejectSymlinkLogPath(path string) error {
 // LoggerConfig holds per-file config for all log types.
 type LoggerConfig struct {
 	Level string
+	// Compress applies gzip compression to all rotated log files.
+	Compress bool
 	// Program is the process name recorded in syslog and CEF lines.
 	Program string
+	// VendorName is the product vendor recorded in OCSF metadata and CEF headers.
+	VendorName string
 	// Version is the product version recorded in CEF lines.
 	Version   string
 	Access    LogFileConfig
@@ -313,8 +318,10 @@ type LoggerConfig struct {
 // DefaultConfig returns a LoggerConfig with sane defaults per AI.md PART 11.
 func DefaultConfig() LoggerConfig {
 	return LoggerConfig{
-		Level:   "warn",
-		Program: "ipgaze",
+		Level:      "warn",
+		Compress:   true,
+		Program:    "ipgaze",
+		VendorName: "apimgr",
 		Access: LogFileConfig{
 			Enabled:  true,
 			Filename: "access.log",
@@ -354,15 +361,10 @@ func DefaultConfig() LoggerConfig {
 			LogFileConfig: LogFileConfig{
 				Enabled:  true,
 				Filename: "audit.log",
-				Format:   "json",
+				Format:   "ocsf",
 				Rotate:   "daily",
 				Keep:     "none",
-			},
-			Events: AuditEventFilter{
-				Configuration: true,
-				Security:      true,
-				Backup:        true,
-				Server:        true,
+				FileMode: 0o600,
 			},
 			IncludeUserAgent: true,
 		},
@@ -395,31 +397,43 @@ func NewManager(logDir string, cfg LoggerConfig) (*Manager, error) {
 	if program == "" {
 		program = "ipgaze"
 	}
+	vendorName := cfg.VendorName
+	if vendorName == "" {
+		vendorName = "apimgr"
+	}
 	m := &Manager{
 		logDir: logDir, program: program, version: cfg.Version,
+		vendorName:         vendorName,
 		includeRemoteDebug: cfg.Remote.IncludeDebug, includeAuditUserAgent: cfg.Audit.IncludeUserAgent,
+		includeAuditClientIP: cfg.Audit.IncludeClientIP,
 	}
+	auditFormat := resolveFormat(cfg.Audit.Format, "ocsf")
+	if auditFormat != "ocsf" && auditFormat != "cef" {
+		return nil, fmt.Errorf("log: unsupported audit format %q", auditFormat)
+	}
+	cfg.Audit.Format = auditFormat
 	var err error
 
-	if m.access, err = openWriter(logDir, cfg.Access, "apache", false); err != nil {
+	if m.access, err = openWriter(logDir, cfg.Access, "apache", cfg.Compress); err != nil {
 		return nil, err
 	}
-	if m.server, err = openWriter(logDir, cfg.Server, "text", false); err != nil {
+	if m.server, err = openWriter(logDir, cfg.Server, "text", cfg.Compress); err != nil {
 		return nil, err
 	}
-	if m.errLog, err = openWriter(logDir, cfg.Error, "text", false); err != nil {
+	if m.errLog, err = openWriter(logDir, cfg.Error, "text", cfg.Compress); err != nil {
 		return nil, err
 	}
-	if m.app, err = openWriter(logDir, cfg.App, "logfmt", false); err != nil {
+	if m.app, err = openWriter(logDir, cfg.App, "logfmt", cfg.Compress); err != nil {
 		return nil, err
 	}
-	if m.auth, err = openWriter(logDir, cfg.Auth, "syslog", false); err != nil {
+	if m.auth, err = openWriter(logDir, cfg.Auth, "syslog", cfg.Compress); err != nil {
 		return nil, err
 	}
-	if m.audit, err = openWriter(logDir, cfg.Audit.LogFileConfig, "json", cfg.Audit.Compress); err != nil {
+	if m.audit, err = openWriter(logDir, cfg.Audit.LogFileConfig, "ocsf", cfg.Compress); err != nil {
 		return nil, err
 	}
 	if m.audit.file != nil {
+		m.audit.archiveDir = filepath.Join(logDir, "audit")
 		m.auditHash, m.audit.lastLineHash, err = loadAuditChain(logDir, cfg.Audit.Filename)
 		if err != nil {
 			return nil, err
@@ -437,10 +451,10 @@ func NewManager(logDir string, cfg LoggerConfig) (*Manager, error) {
 			_ = os.Remove(auditChainMarkerPath(logDir, cfg.Audit.Filename))
 		}
 	}
-	if m.security, err = openWriter(logDir, cfg.Security, "fail2ban", false); err != nil {
+	if m.security, err = openWriter(logDir, cfg.Security, "fail2ban", cfg.Compress); err != nil {
 		return nil, err
 	}
-	if m.debug, err = openWriter(logDir, cfg.Debug, "text", false); err != nil {
+	if m.debug, err = openWriter(logDir, cfg.Debug, "text", cfg.Compress); err != nil {
 		return nil, err
 	}
 	m.protocols = make(map[string]*writer)
@@ -471,7 +485,7 @@ func NewManager(logDir string, cfg LoggerConfig) (*Manager, error) {
 				m.Close()
 				return nil, fmt.Errorf("log: unsupported protocol format for %s", key)
 			}
-			protocolWriter, openErr := openWriter(logDir, protocolCfg, "text", false)
+			protocolWriter, openErr := openWriter(logDir, protocolCfg, "text", cfg.Compress)
 			if openErr != nil {
 				m.Close()
 				return nil, openErr
@@ -558,6 +572,7 @@ func (m *Manager) Reconfigure(cfg LoggerConfig) error {
 	replacement.remote = nil
 	m.includeRemoteDebug = cfg.Remote.IncludeDebug
 	m.includeAuditUserAgent = cfg.Audit.IncludeUserAgent
+	m.includeAuditClientIP = cfg.Audit.IncludeClientIP
 	m.remoteMu.Unlock()
 	if oldRemote != nil {
 		oldRemote.close()
@@ -632,13 +647,15 @@ func (m *Manager) WriteSMTPDelivery(success bool, recipientCount int, stage stri
 	w.write(line)
 }
 
-// WriteAccess writes one pre-formatted line to access.log verbatim.
+// WriteAccess writes one pre-formatted line to access.log after removing
+// control characters that could break the one-event-per-line contract.
 // Callers that have the individual request fields should use WriteAccessRequest
 // so the operator's configured format is honoured.
 func (m *Manager) WriteAccess(line string) {
 	if m == nil {
 		return
 	}
+	line = sanitizeLine(line)
 	m.access.write(line)
 	m.publishRemote("access", "info", line)
 }
@@ -778,7 +795,7 @@ func (m *Manager) WriteAuthFailure(ip, endpoint, reason string) {
 	m.WriteAuth("", os.Getpid(), "ip", ip, "endpoint", endpoint, "result", "fail", "reason", reason)
 }
 
-// WriteAudit writes a structured JSON event to audit.log (JSON Lines format).
+// WriteAudit writes one configured OCSF JSON or CEF event to audit.log.
 // The event ID should be a ULID; Time is set to UTC now if empty.
 func (m *Manager) WriteAudit(evt AuditEvent) {
 	if m == nil {
@@ -788,6 +805,102 @@ func (m *Manager) WriteAudit(evt AuditEvent) {
 	defer m.auditChainMu.Unlock()
 	m.writeAuditLocked(evt)
 	m.flushPendingAuditChainLocked()
+}
+
+// WriteAuditIfAbsent appends evt only when no retained audit line already has
+// the event code and unique detail value. It protects crash-retried durable
+// workflows from duplicating an event after a successful append.
+func (m *Manager) WriteAuditIfAbsent(evt AuditEvent, detailKey, detailValue string) (bool, error) {
+	if m == nil || m.audit == nil || detailKey == "" || detailValue == "" {
+		return false, fmt.Errorf("audit writer or unique detail is unavailable")
+	}
+	m.auditChainMu.Lock()
+	defer m.auditChainMu.Unlock()
+	found, err := m.auditEventExistsLocked(evt.Event, detailKey, detailValue)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		return false, nil
+	}
+	if m.audit.file == nil {
+		return false, fmt.Errorf("audit writer is unavailable")
+	}
+	m.writeAuditLocked(evt)
+	m.flushPendingAuditChainLocked()
+	return true, nil
+}
+
+func (m *Manager) auditEventExistsLocked(eventCode, detailKey, detailValue string) (bool, error) {
+	m.audit.mu.Lock()
+	activePath := filepath.Join(m.audit.dir, m.audit.filename)
+	archiveDir := m.audit.archiveDir
+	m.audit.mu.Unlock()
+	paths := []string{activePath}
+	entries, err := os.ReadDir(archiveDir)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		paths = append(paths, filepath.Join(archiveDir, entry.Name()))
+	}
+	for _, path := range paths {
+		if path == "" || path == "." {
+			continue
+		}
+		found, err := auditFileContains(path, eventCode, detailKey, detailValue)
+		if err != nil {
+			return false, err
+		}
+		if found {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func auditFileContains(path, eventCode, detailKey, detailValue string) (bool, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return false, fmt.Errorf("audit history path %s is not a regular file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = file.Close() }()
+	var reader io.Reader = file
+	if strings.HasSuffix(path, ".gz") {
+		compressed, err := gzip.NewReader(file)
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = compressed.Close() }()
+		reader = compressed
+	}
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 4096), 4<<20)
+	eventNeedle := []byte(eventCode)
+	detailNeedle := []byte(detailValue)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if bytes.Contains(line, eventNeedle) && bytes.Contains(line, detailNeedle) && (bytes.Contains(line, []byte(detailKey)) || bytes.Contains(line, []byte("episodeId"))) {
+			return true, nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 func (m *Manager) writeAuditLocked(evt AuditEvent) {
@@ -802,6 +915,12 @@ func (m *Manager) writeAuditLocked(evt AuditEvent) {
 	} else {
 		evt.Actor.UserAgent = sanitizeAuditUserAgent(evt.Actor.UserAgent)
 	}
+	m.remoteMu.RLock()
+	includeClientIP := m.includeAuditClientIP
+	m.remoteMu.RUnlock()
+	if !includeClientIP {
+		evt.Actor.IP = ""
+	}
 	if evt.ID == "" {
 		evt.ID = NewAuditID()
 	}
@@ -811,15 +930,15 @@ func (m *Manager) writeAuditLocked(evt AuditEvent) {
 	if evt.Prev == "" {
 		evt.Prev = m.auditHash
 	}
-	b, err := json.Marshal(evt)
-	if err != nil {
+	line := m.formatAuditEvent(evt)
+	if line == "" {
 		return
 	}
-	if m.audit.write(string(b)) {
-		digest := sha256.Sum256(b)
+	if m.audit.write(line) {
+		digest := sha256.Sum256([]byte(line))
 		m.auditHash = fmt.Sprintf("%x", digest)
 	}
-	m.publishRemote("audit", evt.Severity, string(b))
+	m.publishRemote("audit", evt.Severity, line)
 }
 
 // WriteRequestAudit records an audit event that originated from a request.
@@ -863,6 +982,9 @@ func (m *Manager) flushPendingAuditChainLocked() {
 func (m *Manager) auditRotationHandler() func(string, string) error {
 	return func(archivePath, lastHash string) error {
 		archiveName := filepath.Base(archivePath)
+		if m.audit.compress {
+			archiveName += ".gz"
+		}
 		if line, reason := verifyAuditChainStatus(m.logDir, archivePath, m.audit.filename, lastHash); line > 0 {
 			if markAuditChainBrokenOnce(m.logDir, m.audit.filename, line) {
 				m.pendingAuditChain = &auditChainBreak{filename: archiveName, line: line, reason: reason}

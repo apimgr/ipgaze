@@ -122,7 +122,8 @@ func (h *PagesHandler) renderNegotiated(w http.ResponseWriter, r *http.Request, 
 			w.WriteHeader(buf.status)
 		}
 		// Write errors are unrecoverable once headers are sent; log is not actionable here.
-		w.Write([]byte(httputil.HTML2TextConverter(buf.body.String(), 80))) //nolint:errcheck
+		//nolint:errcheck
+		w.Write([]byte(httputil.HTML2TextConverter(buf.body.String(), 80)))
 		return
 	}
 
@@ -236,7 +237,7 @@ func hasPrivateOfflineCookie(r *http.Request) bool {
 	for _, cookie := range r.Cookies() {
 		name := strings.ToLower(cookie.Name)
 		switch name {
-		case "theme", "lang", "cookie_consent", "ccpa_opt_out", "csrf_token", buildStampCookie:
+		case "theme", "lang", "cookie_consent", "ccpa_opt_out", CSRFCookieName, buildStampCookie:
 			continue
 		default:
 			return true
@@ -393,7 +394,8 @@ func (h *PagesHandler) renderErrorPage(w http.ResponseWriter, r *http.Request, c
 		if err == nil {
 			w.Header().Set("Content-Type", jsonMediaType)
 			w.WriteHeader(code)
-			w.Write(append(body, '\n')) //nolint:errcheck
+			//nolint:errcheck
+			w.Write(append(body, '\n'))
 			return
 		}
 	}
@@ -412,7 +414,8 @@ func (h *PagesHandler) renderErrorPage(w http.ResponseWriter, r *http.Request, c
 				w.Header().Set("ETag", `"`+assetStamp+`"`)
 			}
 			w.WriteHeader(code)
-			w.Write(buf.body.Bytes()) //nolint:errcheck
+			//nolint:errcheck
+			w.Write(buf.body.Bytes())
 			return
 		} else {
 			log.Printf("error page render failed: status=%d method=%s path=%s err=%v", code, r.Method, r.URL.Path, err)

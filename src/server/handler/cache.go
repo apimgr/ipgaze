@@ -34,5 +34,6 @@ func (h *CacheHandler) CacheStatsHandler(w http.ResponseWriter, r *http.Request)
 	b, _ := publicjson.Marshal(data, false)
 	w.Header().Set("Content-Type", "application/json")
 	// Write errors are unrecoverable once headers are sent; log is not actionable here.
-	w.Write(b) //nolint:errcheck
+	//nolint:errcheck
+	w.Write(b)
 }

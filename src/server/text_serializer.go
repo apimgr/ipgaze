@@ -51,9 +51,9 @@ func withRouteTextSerializer(route swagger.Route, next http.HandlerFunc) http.Ha
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(captured.body.Bytes(), &fields) == nil {
 			if _, wrapped := fields["ok"]; !wrapped {
-				if route.Primary == "" {
-					// Health, GraphQL and the OpenAPI document have explicit bare-JSON
-					// response contracts; they do not use the API text envelope.
+				if hasBareJSONAPIContract(route.OperationID) {
+					// Health, GraphQL and MCP have explicit bare-JSON or protocol
+					// response contracts. OpenAPI documents remain negotiable API data.
 					copyRouteResponse(w, captured)
 					return
 				}
@@ -91,6 +91,18 @@ func withRouteTextSerializer(route swagger.Route, next http.HandlerFunc) http.Ha
 			message = route.Message
 		}
 		writeRouteTextData(w, data, message)
+	}
+}
+
+func hasBareJSONAPIContract(operationID string) bool {
+	operationID = strings.ToLower(strings.ReplaceAll(operationID, "_", ""))
+	switch operationID {
+	case "apihealthz", "apihealthztxt", "v1healthz", "v1healthztxt",
+		"apigraphqlget", "apigraphqlpost", "v1graphqlget", "v1graphqlpost",
+		"apimcp", "mcprootalias", "v1mcp":
+		return true
+	default:
+		return false
 	}
 }
 

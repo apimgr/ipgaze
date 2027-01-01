@@ -6,15 +6,18 @@ command line client.
 
 ## Quick Start
 
-Run the production image with persistent configuration and data volumes:
+Run the production image with persistent configuration and data volumes. The
+Compose setup selects a free host port in the 64xxx range and binds it to the
+Docker bridge address:
 
 ```bash
-docker run -d \
-  --name ipgaze \
-  -p 172.17.0.1:64580:80 \
-  -v ipgaze-config:/config \
-  -v ipgaze-data:/data \
-  ghcr.io/apimgr/ipgaze:latest
+DEPLOY_DIR="$HOME/ipgaze-deployment"
+mkdir -p "$DEPLOY_DIR"
+curl -q -LSsf -o "$DEPLOY_DIR/docker-compose.yml" \
+  https://raw.githubusercontent.com/apimgr/ipgaze/main/docker/docker-compose.yml
+cd "$DEPLOY_DIR"
+docker compose up -d
+docker compose port ipgaze 80
 ```
 
 The service listens on container port `80`. See [Installation](installation.md)

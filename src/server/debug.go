@@ -116,6 +116,7 @@ func (s *Server) handleDebugVars(w http.ResponseWriter, r *http.Request) {
 
 // registerDebugRoutes mounts the Internal values from the shared route list.
 func (s *Server) registerDebugRoutes(r chi.Router, routes []swagger.Route) {
+	readDeadline, writeDeadline := routeRequestDeadlines(s.config)
 	var debugRoutes []swagger.Route
 	for _, route := range routes {
 		if route.Internal && strings.HasPrefix(route.Path, "/debug/") && route.Handler != nil {
@@ -129,7 +130,7 @@ func (s *Server) registerDebugRoutes(r chi.Router, routes []swagger.Route) {
 		r.Use(s.RequireOperatorToken)
 		for _, route := range debugRoutes {
 			path := strings.TrimPrefix(route.Path, "/debug")
-			r.Method(route.Method, path, route.Handler)
+			r.Method(route.Method, path, withRouteDeadline(route, route.Handler, readDeadline, writeDeadline))
 		}
 	})
 }

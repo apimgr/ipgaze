@@ -35,7 +35,7 @@
 ## QUICK REFERENCE
 - Build and test in the declared toolchain; keep CLI flags, output, and exit behavior aligned with the specification.
 
-<!-- Refreshed against AI.md revision 8b5a7b0a604c (2026-12-29). -->
+<!-- Refreshed against AI.md 0.0.202701010244 (2027-01-01). -->
 
 ---
 For complete details, see AI.md PART 7, PART 8, and PART 32

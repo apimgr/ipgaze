@@ -175,7 +175,7 @@ func (h *PagesHandler) ownerTokenForView(r *http.Request, card string) (string, 
 		return h.decryptOwnerToken(identity.Encrypted)
 	}
 	var encrypted string
-	err = h.DB.QueryRowContext(r.Context(), `SELECT token_enc FROM api_tokens WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, card, identity.OwnerID).Scan(&encrypted)
+	err = h.DB.QueryRowContext(r.Context(), `SELECT token_enc FROM api_tokens WHERE id = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, card, identity.OwnerID).Scan(&encrypted)
 	if err != nil {
 		return "", err
 	}
@@ -260,11 +260,6 @@ func (h *PagesHandler) createPrimaryToken(ctx context.Context) (OwnerTokenIdenti
 		if _, err := tx.ExecContext(ctx, `INSERT INTO owners(id) VALUES(?)`, ownerID); err != nil {
 			return err
 		}
-		if h.DB.APITokenIDColumn() == "public_id" {
-			_, err := tx.ExecContext(ctx, `INSERT INTO api_tokens(owner_id, kind, scope, token_hash, token_prefix, token_last4, token_enc, public_id)
-				VALUES(?, 'primary', 'global', ?, ?, ?, ?, ?)`, ownerID, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), tokenID)
-			return err
-		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO api_tokens(id, owner_id, kind, scope, token_hash, token_prefix, token_last4, token_enc)
 			VALUES(?, ?, 'primary', 'global', ?, ?, ?, ?)`, tokenID, ownerID, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext))
 		return err
@@ -290,7 +285,7 @@ func (h *PagesHandler) validatePrimaryToken(ctx context.Context, token string) (
 }
 
 func (h *PagesHandler) findOwnerToken(ctx context.Context, token, kindClause string) (identity OwnerTokenIdentity, resultErr error) {
-	rows, err := h.DB.QueryContext(ctx, `SELECT `+h.DB.APITokenIDColumn()+`, owner_id, kind, scope, token_hash, token_prefix, token_last4, token_enc
+	rows, err := h.DB.QueryContext(ctx, `SELECT id, owner_id, kind, scope, token_hash, token_prefix, token_last4, token_enc
 		FROM api_tokens WHERE token_prefix = ? AND (owner_id <> 'system' OR kind = 'linked') AND `+kindClause+` AND revoked_at IS NULL
 		AND (expires_at IS NULL OR expires_at > strftime('%s', 'now'))`, ownerTokenPrefix(token))
 	if err != nil {
@@ -515,11 +510,7 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenCreateHandler(w http.Response
 		return
 	}
 	publicID := tokenUUID.String()
-	if h.DB.APITokenIDColumn() == "public_id" {
-		_, err = h.DB.ExecContext(r.Context(), `INSERT INTO api_tokens(owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at, public_id) VALUES(?, 'linked', ?, ?, ?, ?, ?, ?, ?, ?)`, identity.OwnerID, name, scope, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), expires, publicID)
-	} else {
-		_, err = h.DB.ExecContext(r.Context(), `INSERT INTO api_tokens(id, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at) VALUES(?, ?, 'linked', ?, ?, ?, ?, ?, ?, ?)`, publicID, identity.OwnerID, name, scope, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), expires)
-	}
+	_, err = h.DB.ExecContext(r.Context(), `INSERT INTO api_tokens(id, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at) VALUES(?, ?, 'linked', ?, ?, ?, ?, ?, ?, ?)`, publicID, identity.OwnerID, name, scope, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), expires)
 	if err != nil {
 		http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
 		return
@@ -544,7 +535,7 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.Response
 	var name string
 	var prefix string
 	var tokenHash string
-	if h.DB.QueryRowContext(r.Context(), `SELECT `+h.DB.APITokenIDColumn()+`, name, token_prefix, token_hash FROM api_tokens WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, publicID, identity.OwnerID).Scan(&id, &name, &prefix, &tokenHash) != nil {
+	if h.DB.QueryRowContext(r.Context(), `SELECT id, name, token_prefix, token_hash FROM api_tokens WHERE id = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, publicID, identity.OwnerID).Scan(&id, &name, &prefix, &tokenHash) != nil {
 		http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
 		return
 	}
@@ -564,7 +555,7 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.Response
 				var ciphertext []byte
 				ciphertext, err = security.EncryptWithSecret(key, []byte(token), ownerTokenEncryptionInfo)
 				if err == nil {
-					_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, token_enc = ?, rotated_at = strftime('%s','now') WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND revoked_at IS NULL`, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), id, identity.OwnerID)
+					_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, token_enc = ?, rotated_at = strftime('%s','now') WHERE id = ? AND owner_id = ? AND revoked_at IS NULL`, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), id, identity.OwnerID)
 					if err == nil {
 						h.invalidateOwnerTokenLookup(tokenHash)
 						if h.TokenAuditLogger != nil {
@@ -583,9 +574,9 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.Response
 			newName := normalizeTextInput(r.FormValue("name"))
 			expires, expiryErr := tokenExpiryForm(r)
 			var duplicate int
-			dupErr := h.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND name = ? AND `+h.DB.APITokenIDColumn()+` <> ?`, identity.OwnerID, newName, id).Scan(&duplicate)
+			dupErr := h.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND name = ? AND id <> ?`, identity.OwnerID, newName, id).Scan(&duplicate)
 			if nameLength := utf8.RuneCountInString(newName); nameLength > 0 && nameLength <= 64 && expiryErr == nil && dupErr == nil && duplicate == 0 {
-				_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET name = ?, expires_at = ? WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, newName, expires, id, identity.OwnerID)
+				_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET name = ?, expires_at = ? WHERE id = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, newName, expires, id, identity.OwnerID)
 				if err == nil {
 					h.invalidateOwnerTokenLookup(tokenHash)
 					http.Redirect(w, r, "/server/preferences/tokens?status=updated&token_id="+publicID+"#token-"+publicID, http.StatusSeeOther)
@@ -594,7 +585,7 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.Response
 			}
 		}
 	case "revoke":
-		_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET revoked_at = strftime('%s','now'), revoked_reason = 'owner' WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, id, identity.OwnerID)
+		_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET revoked_at = strftime('%s','now'), revoked_reason = 'owner' WHERE id = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, id, identity.OwnerID)
 		if err == nil {
 			h.invalidateOwnerTokenLookup(tokenHash)
 			if h.TokenAuditLogger != nil {
@@ -823,8 +814,8 @@ func (h *PagesHandler) ownerLinkedTokens(ctx context.Context, ownerID, lang stri
 	if h.DB == nil {
 		return nil
 	}
-	rows, err := h.DB.QueryContext(ctx, `SELECT `+h.DB.APITokenIDColumn()+`, name, scope, token_last4, created_at, last_used_at, expires_at, revoked_at
-		FROM api_tokens WHERE owner_id = ? AND kind = 'linked' ORDER BY created_at, `+h.DB.APITokenIDColumn()+``, ownerID)
+	rows, err := h.DB.QueryContext(ctx, `SELECT id, name, scope, token_last4, created_at, last_used_at, expires_at, revoked_at
+		FROM api_tokens WHERE owner_id = ? AND kind = 'linked' ORDER BY created_at, id`, ownerID)
 	if err != nil {
 		return nil
 	}
@@ -918,7 +909,7 @@ func (h *PagesHandler) rotateOwnerToken(ctx context.Context, identity OwnerToken
 	if err != nil {
 		return "", err
 	}
-	_, err = h.DB.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, token_enc = ?, rotated_at = strftime('%s', 'now') WHERE `+h.DB.APITokenIDColumn()+` = ? AND kind = 'primary' AND revoked_at IS NULL`, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), identity.TokenID)
+	_, err = h.DB.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, token_enc = ?, rotated_at = strftime('%s', 'now') WHERE id = ? AND kind = 'primary' AND revoked_at IS NULL`, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), identity.TokenID)
 	if err == nil {
 		h.invalidateOwnerTokenLookup(identity.TokenHash)
 	}
@@ -1027,8 +1018,8 @@ func (h *PagesHandler) APIV1ServerTokensListHandler(w http.ResponseWriter, r *ht
 		writePrimaryBearerAuthError(w, r, err)
 		return
 	}
-	rows, err := h.DB.QueryContext(r.Context(), `SELECT `+h.DB.APITokenIDColumn()+`, kind, name, scope, token_prefix, token_last4, created_at, last_used_at, expires_at, revoked_at
-		FROM api_tokens WHERE owner_id = ? ORDER BY kind, created_at, `+h.DB.APITokenIDColumn()+``, identity.OwnerID)
+	rows, err := h.DB.QueryContext(r.Context(), `SELECT id, kind, name, scope, token_prefix, token_last4, created_at, last_used_at, expires_at, revoked_at
+		FROM api_tokens WHERE owner_id = ? ORDER BY kind, created_at, id`, identity.OwnerID)
 	if err != nil {
 		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "SERVER_ERROR", "errors.server_error", nil)
 		return
@@ -1272,11 +1263,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenCreateHandler(w http.ResponseWriter
 		return
 	}
 	publicID := tokenUUID.String()
-	if h.DB.APITokenIDColumn() == "public_id" {
-		_, err = h.DB.ExecContext(r.Context(), `INSERT INTO api_tokens(owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at, public_id) VALUES(?, 'linked', ?, ?, ?, ?, ?, ?, ?, ?)`, identity.OwnerID, input.Name, input.Scope, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), expires, publicID)
-	} else {
-		_, err = h.DB.ExecContext(r.Context(), `INSERT INTO api_tokens(id, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at) VALUES(?, ?, 'linked', ?, ?, ?, ?, ?, ?, ?)`, publicID, identity.OwnerID, input.Name, input.Scope, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), expires)
-	}
+	_, err = h.DB.ExecContext(r.Context(), `INSERT INTO api_tokens(id, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at) VALUES(?, ?, 'linked', ?, ?, ?, ?, ?, ?, ?)`, publicID, identity.OwnerID, input.Name, input.Scope, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), expires)
 	if err != nil {
 		SendAPIResponseErrorForRequest(w, r, http.StatusConflict, "CONFLICT", "errors.conflict", nil)
 		return
@@ -1296,7 +1283,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenActionHandler(w http.ResponseWriter
 	}
 	var id string
 	var name, encrypted, prefix, tokenHash string
-	if h.DB.QueryRowContext(r.Context(), `SELECT `+h.DB.APITokenIDColumn()+`, name, token_enc, token_prefix, token_hash FROM api_tokens WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked'`, publicID, identity.OwnerID).Scan(&id, &name, &encrypted, &prefix, &tokenHash) != nil {
+	if h.DB.QueryRowContext(r.Context(), `SELECT id, name, token_enc, token_prefix, token_hash FROM api_tokens WHERE id = ? AND owner_id = ? AND kind = 'linked'`, publicID, identity.OwnerID).Scan(&id, &name, &encrypted, &prefix, &tokenHash) != nil {
 		SendAPIResponseErrorForRequest(w, r, http.StatusNotFound, "NOT_FOUND", "errors.not_found", nil)
 		return
 	}
@@ -1324,7 +1311,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenActionHandler(w http.ResponseWriter
 				var cipher []byte
 				cipher, err = security.EncryptWithSecret(key, []byte(token), ownerTokenEncryptionInfo)
 				if err == nil {
-					_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, token_enc = ?, rotated_at = strftime('%s','now') WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND revoked_at IS NULL`, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(cipher), id, identity.OwnerID)
+					_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, token_enc = ?, rotated_at = strftime('%s','now') WHERE id = ? AND owner_id = ? AND revoked_at IS NULL`, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(cipher), id, identity.OwnerID)
 					if err == nil {
 						h.invalidateOwnerTokenLookup(tokenHash)
 					}
@@ -1349,9 +1336,9 @@ func (h *PagesHandler) APIV1ServerLinkedTokenActionHandler(w http.ResponseWriter
 			var expires any
 			expires, err = tokenExpiryAPI(input.Expires, input.ExpiresOn)
 			var duplicate int
-			dupErr := h.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND name = ? AND `+h.DB.APITokenIDColumn()+` <> ?`, identity.OwnerID, input.Name, id).Scan(&duplicate)
+			dupErr := h.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND name = ? AND id <> ?`, identity.OwnerID, input.Name, id).Scan(&duplicate)
 			if nameLength := utf8.RuneCountInString(input.Name); err == nil && dupErr == nil && duplicate == 0 && nameLength > 0 && nameLength <= 64 {
-				_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET name = ?, expires_at = ? WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, input.Name, expires, id, identity.OwnerID)
+				_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET name = ?, expires_at = ? WHERE id = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, input.Name, expires, id, identity.OwnerID)
 				if err == nil {
 					h.invalidateOwnerTokenLookup(tokenHash)
 					SendAPIResponseOK(w, map[string]any{"id": publicID, "name": input.Name, "expires_at": expires}, nil)
@@ -1360,7 +1347,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenActionHandler(w http.ResponseWriter
 			}
 		}
 	case "revoke":
-		_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET revoked_at = strftime('%s','now'), revoked_reason = 'owner' WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, id, identity.OwnerID)
+		_, err = h.DB.ExecContext(r.Context(), `UPDATE api_tokens SET revoked_at = strftime('%s','now'), revoked_reason = 'owner' WHERE id = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, id, identity.OwnerID)
 		if err == nil {
 			h.invalidateOwnerTokenLookup(tokenHash)
 			if h.TokenAuditLogger != nil {

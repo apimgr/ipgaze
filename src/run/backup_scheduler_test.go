@@ -107,7 +107,6 @@ func TestScheduledBackupCreatesVerifiedFullAndIncremental(t *testing.T) {
 		t.Fatalf("read backed-up app secrets: %v", err)
 	}
 
-	cfg.Server.FQDN = "backup.example"
 	writeConfig()
 	incrementalSnapshot, err := prepareScheduledBackupSnapshot(cfg, configDir, dataDir, dbDir, false, false)
 	if err != nil {

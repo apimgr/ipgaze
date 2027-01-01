@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-func stopRunningService(status StatusInfo, stop func() error) error {
+func stopRunningService(status SystemServiceStatusInfo, stop func() error) error {
 	if status.State != "running" {
 		return nil
 	}

@@ -12,8 +12,8 @@
 - Never replace app-owned symlinks with real files or directories, or follow nested symlinks during recursive ownership and mode repair.
 
 ## CRITICAL - ALWAYS DO
-- Use parameterized database queries, bounded timeouts, pooling, and automatic additive migrations. Keep timestamps 64-bit or explicitly schema-declared RFC 3339 UTC text; cover the 2038 boundary and maximum supported date in unit tests.
-- Preserve data during migrations; remote libSQL uses its local SQLite mirror and journaled recovery, and recoverable database failures enter maintenance with retries.
+- Use parameterized database queries, bounded timeouts, and pooling. With migrations off, keep the migration list empty and the runner/test in place; the runner does nothing and writes nothing. Create tables in final form; guarded `ADD COLUMN` is the only change to an existing table.
+- Do not retain legacy config, schema, path, or format compatibility for the reset. Remote libSQL uses its local SQLite mirror and journaled recovery, and recoverable database failures enter maintenance with retries.
 - Apply security headers, CSRF protection, safe content handling, and configured rate limits.
 - Normalize client addresses as `netip.Addr`, unmap IPv4-mapped IPv6, and use the canonical full address for keys and output. Walk proxy chains from right to left only when the TCP peer is trusted; otherwise ignore proxy headers.
 - Bound and expire per-IP limiter state. Persisted limiter rows share the retention horizon `max(48 hours, twice the longest configured rate-limit window)`.
@@ -26,13 +26,13 @@
 - Keep 256-bit symmetric keys and hash outputs, negotiate hybrid X25519MLKEM768 TLS, name each signing/encryption algorithm, and retain security-report data encrypted at rest.
 - Write structured, append-only audit events and keep raw logs free of ANSI styling.
 - Put the request ID in every access-log format: final quoted field for Apache/Nginx, `request_id` in JSON, and `{request_id}` or the server-appended fallback in custom formats.
-- Keep `audit.log` authoritative and `audit_log` a queryable mirror; mirror retention follows `log.audit.keep` and compliance minimums, while file hash-chain failures are reported without stopping service.
+- Write audit events as OCSF JSON Lines by default or CEF when configured; accept only `ocsf` and `cef`. Apply global `logging.compress` (default `true`) to every log writer. Keep `audit.log` authoritative and `audit_log` a queryable mirror; mirror retention follows `logging.audit_log.retention` and compliance minimums, while file hash-chain failures are reported without stopping service.
 - Follow PART 31 defaults for Tor and I2P and report unavailable overlays without crashing.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| Is a failed migration a startup exit? | No; serve health in maintenance and retry. | PART 10, 12 |
+| What runs while migrations are off? | An empty migration list and no-op runner; no compatibility conversions run. | PART 5, 10 |
 | Are overlay daemons mandatory? | No; use them only when available/configured. | PART 31 |
 | What does token revocation clear in browsers? | Cache and storage by default, never cookies; open execution contexts are opt-in. | PART 11 |
 
@@ -44,7 +44,7 @@
 ## QUICK REFERENCE
 - Preserve last-good data, use bounded operations, and ensure failures do not leak credentials or user data.
 
-<!-- Refreshed against AI.md revision 8b5a7b0a604c (2026-12-29). -->
+<!-- Refreshed against AI.md 0.0.202701010244 (2027-01-01). -->
 
 ---
 For complete details, see AI.md PART 9, PART 10, PART 11, and PART 31

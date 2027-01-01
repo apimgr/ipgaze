@@ -15,8 +15,8 @@ import (
 )
 
 var (
-	bindTSIGKeyRE = regexp.MustCompile(`(?s)\bkey\s+"([^"]+)"\s*\{(.*?)\}`)
-	bindTSIGAlgRE = regexp.MustCompile(`(?i)\balgorithm\s+([^;\s]+)\s*;`)
+	bindTSIGKeyRE    = regexp.MustCompile(`(?s)\bkey\s+"([^"]+)"\s*\{(.*?)\}`)
+	bindTSIGAlgRE    = regexp.MustCompile(`(?i)\balgorithm\s+([^;\s]+)\s*;`)
 	bindTSIGSecretRE = regexp.MustCompile(`(?i)\bsecret\s+"([^"]+)"\s*;`)
 )
 
@@ -33,7 +33,7 @@ func ReadRFC2136TSIGFile(configDir, configuredPath string) (map[string]string, e
 		if err != nil {
 			return nil, errors.New("invalid config directory")
 		}
-	basePath, err = filepath.EvalSymlinks(basePath)
+		basePath, err = filepath.EvalSymlinks(basePath)
 		if err != nil {
 			return nil, errors.New("invalid config directory")
 		}

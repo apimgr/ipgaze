@@ -4,6 +4,6 @@ package run
 
 import "context"
 
-func runPlatform(ctx context.Context, cfg *Config) error {
+func runPlatform(ctx context.Context, cfg *ServerRuntimeConfig) error {
 	return runMain(ctx, cfg)
 }

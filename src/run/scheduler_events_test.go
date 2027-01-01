@@ -25,7 +25,7 @@ func TestWriteSchedulerTaskFailureAudit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read audit log: %v", err)
 		}
-		if !strings.Contains(string(contents), `"event":"scheduler.task_failed"`) || !strings.Contains(string(contents), `"task_id":"token_cleanup"`) || !strings.Contains(string(contents), `"task_name":"Token Cleanup"`) || !strings.Contains(string(contents), `"error":"database cleanup failed"`) {
+		if !strings.Contains(string(contents), `"event_code":"scheduler.task_failed"`) || !strings.Contains(string(contents), `"task_id":"token_cleanup"`) || !strings.Contains(string(contents), `"task_name":"Token Cleanup"`) || !strings.Contains(string(contents), `"error":"database cleanup failed"`) {
 			t.Fatalf("scheduler failure audit event missing: %s", contents)
 		}
 	})
@@ -50,10 +50,10 @@ func TestWriteSchedulerTaskFailureAudit(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read audit log: %v", err)
 			}
-			if !strings.Contains(string(contents), `"event":"backup.failed"`) {
+			if !strings.Contains(string(contents), `"event_code":"backup.failed"`) {
 				t.Fatalf("backup failure audit event missing: %s", contents)
 			}
-			if strings.Contains(string(contents), `"event":"scheduler.task_failed"`) {
+			if strings.Contains(string(contents), `"event_code":"scheduler.task_failed"`) {
 				t.Fatalf("backup failure was duplicated by scheduler audit: %s", contents)
 			}
 		})
@@ -76,7 +76,7 @@ func TestBackupDailyFailureWritesBackupFailureAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
-	if !strings.Contains(string(contents), `"event":"backup.failed"`) || !strings.Contains(string(contents), "snapshot capture failed") {
+	if !strings.Contains(string(contents), `"event_code":"backup.failed"`) || !strings.Contains(string(contents), "snapshot capture failed") {
 		t.Fatalf("backup failure audit event missing its error: %s", contents)
 	}
 }

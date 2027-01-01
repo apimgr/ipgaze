@@ -161,13 +161,6 @@ func DoWithLanguage(ctx context.Context, client *api.APIClient, projectName, ser
 		return errors.Join(fmt.Errorf("checksum mismatch: %w", err), removeTemp(tmpPath))
 	}
 
-	// Make executable on Unix
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(tmpPath, 0755); err != nil {
-			return errors.Join(fmt.Errorf("chmod: %w", err), removeTemp(tmpPath))
-		}
-	}
-
 	// Resolve current binary path
 	currentPath, err := os.Executable()
 	if err != nil {
@@ -183,9 +176,14 @@ func DoWithLanguage(ctx context.Context, client *api.APIClient, projectName, ser
 		return errors.Join(errors.New(i18n.TranslateFormat(lang, "client.updater_permission", "path", currentPath)), removeTemp(tmpPath))
 	}
 
+	stagedPath, err := stageBinary(currentPath, tmpPath)
+	if err != nil {
+		return errors.Join(fmt.Errorf("stage binary: %w", err), removeTemp(tmpPath))
+	}
+
 	// Atomic swap (platform-specific)
-	if err := replaceBinary(currentPath, tmpPath); err != nil {
-		return errors.Join(fmt.Errorf("replace binary: %w", err), removeTemp(tmpPath))
+	if err := replaceBinary(currentPath, stagedPath); err != nil {
+		return errors.Join(fmt.Errorf("replace binary: %w", err), removeTemp(stagedPath), removeTemp(tmpPath))
 	}
 	if err := os.Remove(tmpDir); err != nil {
 		return fmt.Errorf("remove temporary update directory: %w", err)
@@ -198,6 +196,50 @@ func DoWithLanguage(ctx context.Context, client *api.APIClient, projectName, ser
 
 	// Re-exec with original argv to continue the in-progress command
 	return restartSelf()
+}
+
+// stageBinary copies a verified update beside the installed executable so the
+// platform-specific replacement is always an atomic same-directory rename.
+func stageBinary(currentPath, verifiedPath string) (stagedPath string, resultErr error) {
+	currentInfo, err := os.Stat(currentPath)
+	if err != nil {
+		return "", fmt.Errorf("stat installed binary: %w", err)
+	}
+	stagedPath = filepath.Join(filepath.Dir(currentPath), "."+filepath.Base(currentPath)+".new")
+	stagedFile, err := os.OpenFile(stagedPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, currentInfo.Mode().Perm())
+	if err != nil {
+		return "", fmt.Errorf("create staged binary: %w", err)
+	}
+	created := true
+	defer func() {
+		if created {
+			resultErr = errors.Join(resultErr, stagedFile.Close(), removeTemp(stagedPath))
+		}
+	}()
+
+	verifiedFile, err := os.Open(verifiedPath)
+	if err != nil {
+		return "", fmt.Errorf("open verified binary: %w", err)
+	}
+	_, copyErr := io.Copy(stagedFile, verifiedFile)
+	closeVerifiedErr := verifiedFile.Close()
+	if copyErr != nil {
+		return "", errors.Join(fmt.Errorf("copy verified binary: %w", copyErr), closeVerifiedErr)
+	}
+	if closeVerifiedErr != nil {
+		return "", fmt.Errorf("close verified binary: %w", closeVerifiedErr)
+	}
+	if err := stagedFile.Chmod(currentInfo.Mode().Perm()); err != nil {
+		return "", fmt.Errorf("set staged binary permissions: %w", err)
+	}
+	if err := stagedFile.Sync(); err != nil {
+		return "", fmt.Errorf("flush staged binary: %w", err)
+	}
+	if err := stagedFile.Close(); err != nil {
+		return "", fmt.Errorf("close staged binary: %w", err)
+	}
+	created = false
+	return stagedPath, nil
 }
 
 // verifyChecksum checks that the file at path has the expected SHA-256 hex digest.

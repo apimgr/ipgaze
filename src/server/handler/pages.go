@@ -212,8 +212,9 @@ type PageData struct {
 	// Announcements holds active operator announcements for the site banner per AI.md PART 16.
 	Announcements []config.AnnouncementMessage
 	// ShowConsentBanner is true when the user has not yet acknowledged the cookie consent.
-	ShowConsentBanner bool
-	ConsentRequired   bool
+	ShowConsentBanner  bool
+	ReserveBannerSpace bool
+	ConsentRequired    bool
 	// ConsentMessage is the consent banner message text.
 	ConsentMessage string
 	// ConsentPolicyURL is the link shown in the consent banner.
@@ -412,11 +413,11 @@ func ResolveRobotsDirective(path string) string {
 	return "noindex,nofollow"
 }
 
-// getCSRFToken reads the csrf_token from the request cookie.
+// getCSRFToken reads the project-scoped CSRF token from the request cookie.
 // The CSRF middleware always sets the cookie on GET/HEAD/OPTIONS responses,
 // so it is available for templates that render forms.
 func getCSRFToken(r *http.Request) string {
-	c, err := r.Cookie("csrf_token")
+	c, err := r.Cookie(CSRFCookieName)
 	if err != nil {
 		return ""
 	}
@@ -614,6 +615,7 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 			data.I2PAddress = h.I2PStatus.GetHostname()
 		}
 	}
+	data.ReserveBannerSpace = data.ShowConsentBanner && data.RequestPath != "/server/preferences" || len(data.Announcements) > 0
 	if h.Config != nil {
 		data.ContactEmail = h.resolveContactRole(r, "general").Email
 		data.SecurityEmail = h.publicSecurityContact(r)
@@ -799,7 +801,7 @@ func warnOperatorContentOnce(key, message string) {
 }
 
 func operatorSource(r *http.Request, name string) (string, string, bool) {
-	cfg := config.Get()
+	cfg := config.GetCurrentServerConfig()
 	if cfg == nil {
 		return "", "", false
 	}
@@ -2598,7 +2600,6 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	}
 	content := map[string]any{
 		"name": req.Name, "email": req.Email, "researcher_gpg": string(researcherKey),
-		"security_id":        req.SecurityID,
 		"affected_component": req.AffectedComponent, "affected_endpoint": req.AffectedEndpoint,
 		"severity": req.Severity, "summary": req.Summary, "steps_to_reproduce": req.StepsToReproduce,
 		"impact": req.Impact, "suggested_fix": req.SuggestedFix, "cve_requested": req.CVERequested,
@@ -2718,7 +2719,9 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	notified := false
 	if resolved.Email != "" && h.EmailMgr != nil && h.EmailMgr.IsEnabled() {
 		notification := &email.Message{To: []string{resolved.Email}, Subject: translateWithLocale("en", "security.report_notification_subject", "tracking_id", trackingID), Body: string(ciphertext)}
-		if encryption == "aes-256-gcm" {
+		if h.Config != nil && strings.TrimSpace(h.Config.Server.Contact.Security.Email) == "" {
+			notification.Body = securityReportNotificationSummary(trackingID, req.Severity, req.AffectedComponent)
+		} else if encryption == "aes-256-gcm" {
 			notification.Body = translateWithLocale("en", "security.report_notification_body")
 			notification.Attachments = []email.Attachment{{Filename: trackingID + ".enc", ContentType: "application/octet-stream", Data: ciphertext}}
 		}
@@ -2729,6 +2732,29 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 		} else {
 			notified = true
 		}
+	}
+	targets := contactWebhookTargets(resolved)
+	if contactWebhookTargetsConfigured(targets) {
+		appName := strings.TrimSpace(h.Config.Server.Branding.Title)
+		if appName == "" {
+			appName = "IPGaze"
+		}
+		dispatch := h.dispatchNotification
+		if dispatch == nil {
+			dispatch = notify.Dispatch
+		}
+		dispatch(targets, notify.Event{
+			Name:           "security.report_received",
+			Subject:        fmt.Sprintf("[%s security] report received", appName),
+			Body:           securityReportNotificationSummary(trackingID, req.Severity, req.AffectedComponent),
+			Level:          notify.LevelInfo,
+			Role:           "security",
+			ProjectName:    appName,
+			ProjectVersion: h.Version,
+			TrackingID:     trackingID,
+			RequestID:      r.Header.Get("X-Request-ID"),
+		})
+		notified = true
 	}
 	if h.SecurityLogger != nil {
 		h.SecurityLogger(fmt.Sprintf("security.report_received tracking_id=%s notified=%t severity=%s component=%s", trackingID, notified, req.Severity, security.SanitizeReportComponent(req.AffectedComponent)), h.clientIP(r))
@@ -2742,6 +2768,10 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 		})
 	}
 	return trackingID, acknowledgmentSent, nil
+}
+
+func securityReportNotificationSummary(trackingID, severity, component string) string {
+	return fmt.Sprintf("Security report %s was received. Severity: %s. Affected component: %s. Full report content and researcher contact details are intentionally omitted.", trackingID, severity, security.SanitizeReportComponent(component))
 }
 
 func securityReportSuccessMessage(lang string, acknowledgmentSent bool, trackingID string) string {
@@ -2878,21 +2908,7 @@ func (h *PagesHandler) dispatchContactSubmission(r *http.Request, req ContactReq
 		body += "Privacy request: " + req.RequestKind + "\n"
 	}
 	body += "\n" + req.Message
-	customTargets := make(map[string]notify.WebhookTarget, len(resolved.CustomWebhooks))
-	for name, target := range resolved.CustomWebhooks {
-		customTargets[name] = notify.WebhookTarget{URL: target.URL, Secret: target.Secret}
-	}
-
-	targets := notify.DispatchTargets{
-		Telegram:   notify.WebhookTarget{URL: resolved.Telegram, Secret: resolved.TelegramSecret},
-		Discord:    notify.WebhookTarget{URL: resolved.Discord, Secret: resolved.DiscordSecret},
-		Slack:      notify.WebhookTarget{URL: resolved.Slack, Secret: resolved.SlackSecret},
-		Mattermost: notify.WebhookTarget{URL: resolved.Mattermost, Secret: resolved.MattermostSecret},
-		Pushover:   notify.WebhookTarget{URL: resolved.Pushover, Secret: resolved.PushoverSecret},
-		Gotify:     notify.WebhookTarget{URL: resolved.Gotify, Secret: resolved.GotifySecret},
-		Generic:    notify.WebhookTarget{URL: resolved.Generic, Secret: resolved.GenericSecret},
-		Custom:     customTargets,
-	}
+	targets := contactWebhookTargets(resolved)
 	event := notify.Event{
 		Name:           "contact." + req.Type + "_submitted",
 		Subject:        webhookSubject,
@@ -2922,6 +2938,36 @@ func (h *PagesHandler) dispatchContactSubmission(r *http.Request, req ContactReq
 				r.Header.Get("X-Request-ID"), r.Method, r.URL.Path, h.clientIP(r), err)
 		}
 	}
+}
+
+func contactWebhookTargets(resolved config.ResolvedContact) notify.DispatchTargets {
+	customTargets := make(map[string]notify.WebhookTarget, len(resolved.CustomWebhooks))
+	for name, target := range resolved.CustomWebhooks {
+		customTargets[name] = notify.WebhookTarget{URL: target.URL, Secret: target.Secret}
+	}
+	return notify.DispatchTargets{
+		Telegram:   notify.WebhookTarget{URL: resolved.Telegram, Secret: resolved.TelegramSecret},
+		Discord:    notify.WebhookTarget{URL: resolved.Discord, Secret: resolved.DiscordSecret},
+		Slack:      notify.WebhookTarget{URL: resolved.Slack, Secret: resolved.SlackSecret},
+		Mattermost: notify.WebhookTarget{URL: resolved.Mattermost, Secret: resolved.MattermostSecret},
+		Pushover:   notify.WebhookTarget{URL: resolved.Pushover, Secret: resolved.PushoverSecret},
+		Gotify:     notify.WebhookTarget{URL: resolved.Gotify, Secret: resolved.GotifySecret},
+		Generic:    notify.WebhookTarget{URL: resolved.Generic, Secret: resolved.GenericSecret},
+		Custom:     customTargets,
+	}
+}
+
+func contactWebhookTargetsConfigured(targets notify.DispatchTargets) bool {
+	if targets.Telegram.URL != "" || targets.Discord.URL != "" || targets.Slack.URL != "" ||
+		targets.Mattermost.URL != "" || targets.Pushover.URL != "" || targets.Gotify.URL != "" || targets.Generic.URL != "" {
+		return true
+	}
+	for _, target := range targets.Custom {
+		if target.URL != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ServerTermsHandler serves /server/terms under the PART 14 frontend dispatch.
@@ -3903,6 +3949,9 @@ func ownerTokenCookieMaxAge(cfg *config.AppConfig) int {
 	}
 	return int(maxAge.Seconds())
 }
+
+// CSRFCookieName is the project-scoped cookie used by the frontend CSRF middleware.
+const CSRFCookieName = "ipgaze_csrf"
 
 const OwnerTokenCookieName = "ipgaze_owner_token_qzmtkvha"
 

@@ -308,7 +308,6 @@ pipeline {
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-linux-amd64 ./src/client
-                                go build -tags gui -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-gui-linux-amd64 ./src/client
                         '''
                     }
                 }
@@ -330,7 +329,6 @@ pipeline {
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-linux-arm64 ./src/client
-                                go build -tags gui -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-gui-linux-arm64 ./src/client
                         '''
                     }
                 }
@@ -352,7 +350,6 @@ pipeline {
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-darwin-amd64 ./src/client
-                                go build -tags gui -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-gui-darwin-amd64 ./src/client
                         '''
                     }
                 }
@@ -374,7 +371,6 @@ pipeline {
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-darwin-arm64 ./src/client
-                                go build -tags gui -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-gui-darwin-arm64 ./src/client
                         '''
                     }
                 }
@@ -396,7 +392,6 @@ pipeline {
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-windows-amd64.exe ./src/client
-                                go build -tags gui -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-gui-windows-amd64.exe ./src/client
                         '''
                     }
                 }
@@ -418,7 +413,6 @@ pipeline {
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-windows-arm64.exe ./src/client
-                                go build -tags gui -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-gui-windows-arm64.exe ./src/client
                         '''
                     }
                 }
@@ -579,6 +573,7 @@ pipeline {
                                 echo "ERROR: Go jobs must use the AI.md toolchain image casjaysdev/go:latest"
                                 exit 1
                             fi
+                            bash tests/provider_workflow_inventory.sh
                         '''
                     }
                 }

@@ -27,10 +27,10 @@ func TestWriteAllowlistConfigAudit(t *testing.T) {
 		t.Fatalf("read audit.log: %v", err)
 	}
 	for _, expected := range []string{
-		`"event":"security.ip_allowlisted"`,
-		`"event":"security.ip_allowlist_removed"`,
+		`"event_code":"security.ip_allowlisted"`,
+		`"event_code":"security.ip_allowlist_removed"`,
 		`"source":"config_file"`,
-		`"actor":{"type":"system"}`,
+		`"actor":{"user":{"type":"system"}}`,
 		`"cidr":"192.0.2.2/32"`,
 		`"description":"new entry"`,
 		`"cidr":"192.0.2.1/32"`,

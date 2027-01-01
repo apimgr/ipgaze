@@ -178,9 +178,12 @@ func TestParseBackupSizeCap(t *testing.T) {
 
 func TestKeepPeriodic(t *testing.T) {
 	fulls := []backupFileInfo{
-		{path: "a", mod: time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC)}, // Sunday
-		{path: "b", mod: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)}, // Saturday
-		{path: "c", mod: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, // Thursday, day 1
+		// Sunday
+		{path: "a", mod: time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC)},
+		// Saturday
+		{path: "b", mod: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)},
+		// Thursday, day 1
+		{path: "c", mod: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
 	}
 	keep := make(map[string]bool)
 	keepPeriodic(fulls, keep, 1, func(t time.Time) bool { return t.Weekday() == time.Sunday })
@@ -195,7 +198,7 @@ func TestKeepPeriodic(t *testing.T) {
 	}
 }
 
-func TestApplyBackupRetention_MaxBackups(t *testing.T) {
+func TestApplyBackupRetention_Daily(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
 	names := []string{
@@ -208,7 +211,7 @@ func TestApplyBackupRetention_MaxBackups(t *testing.T) {
 		writeBackupFile(t, dir, name, 10, now.Add(-time.Duration(len(names)-i)*24*time.Hour))
 	}
 
-	applyBackupRetention(dir, config.BackupRetentionConfig{MaxBackups: 2}, nil)
+	applyBackupRetention(dir, config.BackupRetentionConfig{Daily: 2}, nil)
 
 	fulls, err := listFullBackups(dir)
 	if err != nil {
@@ -230,7 +233,7 @@ func TestRetainedBackupFullsKeepsDailyAndWeeklyCategoriesWithoutOverlap(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{MaxBackups: 1, KeepWeekly: 1})
+	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{Daily: 1, Weekly: 1})
 	if !keep[sunday] || !keep[weekday] || len(keep) != 2 {
 		t.Fatalf("retention kept %v; want separate Sunday weekly and weekday daily files", keep)
 	}
@@ -287,7 +290,7 @@ func TestRetainedBackupFullsUsesFilenameDateForCalendarCategory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{MaxBackups: 1, KeepYearly: 1})
+	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{Daily: 1, Yearly: 1})
 	if !keep[yearly] || !keep[daily] || len(keep) != 2 {
 		t.Fatalf("retention kept %v; want Jan 1 yearly and Jan 5 daily files based on filenames", keep)
 	}
@@ -313,7 +316,7 @@ func TestListRetentionFullBackupsTreatsUnclassifiedNamesAsDaily(t *testing.T) {
 	if legacyEntry == nil || !legacyEntry.backupDate.IsZero() || !legacyEntry.unclassified {
 		t.Fatalf("legacy retention entry = %+v; want unclassified daily backup", legacyEntry)
 	}
-	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{MaxBackups: 1, KeepYearly: 1})
+	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{Daily: 1, Yearly: 1})
 	if !keep[legacy] || !keep[yearly] || len(keep) != 2 {
 		t.Fatalf("retention kept %v; want unclassified legacy backup in daily and dated backup in yearly", keep)
 	}
@@ -397,7 +400,7 @@ func TestApplyBackupRetention_PreservesIncrementalBase(t *testing.T) {
 	}
 	newest := writeBackupFile(t, dir, "ipgaze_backup_2026-01-02.tar.gz", 10, time.Now())
 
-	applyBackupRetention(dir, config.BackupRetentionConfig{MaxBackups: 1}, nil)
+	applyBackupRetention(dir, config.BackupRetentionConfig{Daily: 1}, nil)
 
 	if _, err := os.Stat(basePath); err != nil {
 		t.Fatalf("incremental base was deleted: %v", err)
@@ -457,7 +460,7 @@ func TestApplyBackupRetentionWarnsWhenProtectedSetExceedsSizeCap(t *testing.T) {
 	previousWriter := log.Writer()
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previousWriter) })
-	applyBackupRetention(dir, config.BackupRetentionConfig{MaxBackups: 1, MaxTotalSize: "1"}, nil)
+	applyBackupRetention(dir, config.BackupRetentionConfig{Daily: 1, MaxSize: "1"}, nil)
 	if !strings.Contains(output.String(), "WARN backup.cap_exceeded_protected_restore_set") {
 		t.Fatalf("retention output = %q; want protected restore set warning", output.String())
 	}
@@ -504,7 +507,7 @@ func TestPreserveExistingDailyFullMovesBothEncryptionVariants(t *testing.T) {
 
 func TestApplyBackupRetention_EmptyDir(t *testing.T) {
 	dir := t.TempDir()
-	applyBackupRetention(dir, config.BackupRetentionConfig{MaxBackups: 1}, nil)
+	applyBackupRetention(dir, config.BackupRetentionConfig{Daily: 1}, nil)
 	fulls, err := listFullBackups(dir)
 	if err != nil || len(fulls) != 0 {
 		t.Fatalf("expected empty dir to remain empty, got %v err=%v", fulls, err)
@@ -533,7 +536,7 @@ func TestApplyBackupRetention_CleansUnclassifiedAndCapsIncrementals(t *testing.T
 		}
 	}
 
-	applyBackupRetention(dir, config.BackupRetentionConfig{MaxBackups: 2, MaxTotalSize: "25"}, nil)
+	applyBackupRetention(dir, config.BackupRetentionConfig{Daily: 2, MaxSize: "25"}, nil)
 	files, err := listAllBackupFiles(dir)
 	if err != nil {
 		t.Fatalf("listAllBackupFiles: %v", err)
@@ -611,7 +614,7 @@ func TestNotifyBackupComplete_EventDisabled_DoesNotSend(t *testing.T) {
 	f := writeBackupFile(t, dir, "ipgaze_backup_2026-01-01.tar.gz", 100, time.Now())
 	m := email.NewEmailManager(email.SMTPConfig{Enabled: true, Host: "smtp.example.invalid", Port: 587}, t.TempDir())
 	cfg := &config.AppConfig{}
-	cfg.Notify.Email.Events.BackupComplete = false
+	cfg.Notify.Email.Events = cfg.Notify.Email.Events.Set("backup_complete", false)
 	// Should return immediately without attempting to connect (would block/error otherwise).
 	notifyBackupComplete(cfg, m, "ipgaze", f)
 }
@@ -619,6 +622,6 @@ func TestNotifyBackupComplete_EventDisabled_DoesNotSend(t *testing.T) {
 func TestNotifyBackupFailed_EventDisabled_DoesNotSend(t *testing.T) {
 	m := email.NewEmailManager(email.SMTPConfig{Enabled: true, Host: "smtp.example.invalid", Port: 587}, t.TempDir())
 	cfg := &config.AppConfig{}
-	cfg.Notify.Email.Events.BackupFailed = false
+	cfg.Notify.Email.Events = cfg.Notify.Email.Events.Set("backup_failed", false)
 	notifyBackupFailed(cfg, m, "ipgaze", errors.New("boom"))
 }

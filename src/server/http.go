@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/hmac"
-	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -95,7 +93,9 @@ type Server struct {
 	// handlers load the persistent secret from app_secrets while building routes.
 	csrfSecret []byte
 	// configManager exposes restart-required file changes through health status.
-	configManager *config.ConfigManager
+	configManager     *config.ConfigManager
+	transferLimiterMu sync.Mutex
+	transferLimiter   *activeTransferLimiter
 	// router holds the chi.Router for debug route inspection.
 	router chi.Router
 	// apiOperationIDs identifies documented API operations registered by the
@@ -167,7 +167,7 @@ type Server struct {
 	threatLookup          *threat.Lookup
 	geoipDenyCountries    []string
 	geoipAllowCountries   []string
-	// operatorTokenHash is the SHA-256 hash of server.token, cached at startup.
+	// operatorTokenHash is the SHA-256 hash of server.operator_token, cached at startup.
 	// Per AI.md PART 11: hash is never written to DB; raw token is never stored beyond config file.
 	operatorTokenHash [32]byte
 	// hasOperatorToken indicates whether a non-empty operator token was configured.
@@ -180,10 +180,7 @@ type Server struct {
 	publicIPv6 string
 	publicIPMu sync.RWMutex
 	// logManager writes to per-category log files (AI.md PART 11).
-	logManager   *applog.Manager
-	reportIPMu   sync.Mutex
-	reportIPDay  string
-	reportIPSalt [32]byte
+	logManager *applog.Manager
 	// emailMgr sends contact-form/notification email once SMTP is configured
 	// (AI.md PART 12); nil means email delivery is disabled.
 	emailMgr *email.EmailManager
@@ -351,8 +348,8 @@ func (s *Server) ReloadRuntimeConfig(cfg *config.AppConfig, baseURL string) {
 	s.BaseURL = baseURL
 	s.getTrust().SetBaseURLPath(baseURL)
 	s.HealthzRootEnabled = cfg.Healthz.Root.Enabled
-	if config.IsValidOperatorToken(cfg.Server.Token) {
-		s.SetOperatorToken(cfg.Server.Token)
+	if config.IsValidOperatorToken(cfg.Server.OperatorToken) {
+		s.SetOperatorToken(cfg.Server.OperatorToken)
 	} else {
 		s.SetOperatorToken("")
 	}
@@ -521,7 +518,7 @@ func (s *Server) findOwnerToken(rawToken string) (tokenID string, ownerID string
 			if json.Unmarshal(encoded, &cached) == nil && cached.TokenID != "" && cached.OwnerID != "" && ownerTokenScopeAllows(cached.Scope, handler.OwnerTokenScopeRead) && (cached.ExpiresAt == nil || *cached.ExpiresAt > time.Now().Unix()) {
 				var storedHash string
 				var expiresAt sql.NullInt64
-				query := `SELECT token_hash, expires_at FROM api_tokens WHERE ` + db.APITokenIDColumn() + ` = ? AND owner_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > strftime('%s', 'now'))`
+				query := `SELECT token_hash, expires_at FROM api_tokens WHERE id = ? AND owner_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > strftime('%s', 'now'))`
 				if db.QueryRowContext(context.Background(), query, cached.TokenID, cached.OwnerID).Scan(&storedHash, &expiresAt) == nil {
 					expectedHash, decodeErr := hex.DecodeString(storedHash)
 					if decodeErr == nil && len(expectedHash) == len(inboundHash) && subtle.ConstantTimeCompare(expectedHash, inboundHash[:]) == 1 {
@@ -531,7 +528,7 @@ func (s *Server) findOwnerToken(rawToken string) (tokenID string, ownerID string
 			}
 		}
 	}
-	rows, err := db.Query(`SELECT `+db.APITokenIDColumn()+`, owner_id, scope, token_hash, expires_at FROM api_tokens WHERE token_prefix = ? AND (owner_id <> 'system' OR kind = 'linked') AND revoked_at IS NULL
+	rows, err := db.Query(`SELECT id, owner_id, scope, token_hash, expires_at FROM api_tokens WHERE token_prefix = ? AND (owner_id <> 'system' OR kind = 'linked') AND revoked_at IS NULL
 		AND (expires_at IS NULL OR expires_at > strftime('%s', 'now'))`, rawToken[:12])
 	if err != nil {
 		return "", "", "", false
@@ -871,10 +868,11 @@ func (s *Server) SetI2PStatus(is handler.I2PStatusProvider) {
 // NewHTTPServer creates a new Server with the given geo-IP reader and response cache.
 func NewHTTPServer(db geo.Reader, cache *Cache) *Server {
 	return &Server{
-		cache:     cache,
-		gr:        db,
-		StartTime: time.Now(),
-		reqStats:  newRequestStats(),
+		cache:           cache,
+		gr:              db,
+		StartTime:       time.Now(),
+		transferLimiter: newActiveTransferLimiter(),
+		reqStats:        newRequestStats(),
 		// ipService is created lazily on first use via ensureIPService, once
 		// LookupAddr and all Set* wiring have been applied at startup.
 		// brandingCache is allocated here (not lazily per-request in
@@ -1062,7 +1060,8 @@ func (s *Server) JSONHandler(w http.ResponseWriter, r *http.Request) *appError {
 	}
 	w.Header().Set("Content-Type", jsonMediaType)
 	// Write errors are unrecoverable once headers are sent; log is not actionable here.
-	w.Write(b) //nolint:errcheck
+	//nolint:errcheck
+	w.Write(b)
 	return nil
 }
 
@@ -1246,7 +1245,8 @@ func (s *Server) IPLookupHandler(w http.ResponseWriter, r *http.Request) *appErr
 
 	w.Header().Set("Content-Type", jsonMediaType)
 	// Write errors are unrecoverable once headers are sent; log is not actionable here.
-	w.Write(b) //nolint:errcheck
+	//nolint:errcheck
+	w.Write(b)
 	return nil
 }
 
@@ -1344,7 +1344,8 @@ func writeAPIScalar(w http.ResponseWriter, r *http.Request, operationID, value s
 	}
 	w.Header().Set("Content-Type", jsonMediaType)
 	// Write errors are unrecoverable once headers are sent; log is not actionable here.
-	w.Write(b) //nolint:errcheck
+	//nolint:errcheck
+	w.Write(b)
 	return nil
 }
 
@@ -1442,6 +1443,7 @@ func (s *Server) apiVersion() string {
 // config snapshot. Callers hold handlerMu while invoking it.
 func (s *Server) buildHandler() http.Handler {
 	r := NewChiRouter()
+	readDeadline, writeDeadline := routeRequestDeadlines(s.config)
 
 	// Initialize templates (if using embedded)
 	if err := InitTemplates(); err != nil {
@@ -1586,7 +1588,7 @@ func (s *Server) buildHandler() http.Handler {
 	if s.config != nil {
 		s.SpecialHandler.SecurityContact = ""
 		s.SpecialHandler.SecurityContactResolver = func(r *http.Request) string {
-			return config.ResolvePublicSecurityContact(config.Get(), handler.RequestFQDN(r, s.SpecialHandler.Trust))
+			return config.ResolvePublicSecurityContact(config.GetCurrentServerConfig(), handler.RequestFQDN(r, s.SpecialHandler.Trust))
 		}
 		s.SpecialHandler.SecurityReportURL = "https://github.com/apimgr/ipgaze/security/advisories/new"
 		s.SpecialHandler.PGPPublicKeyPath = filepath.Join(s.ConfigDir, "security", "pgp.pub.asc")
@@ -1718,7 +1720,7 @@ func (s *Server) buildHandler() http.Handler {
 	// r.Cookie() (the prior behavior) left the token empty and made every
 	// first-visit no-JS form submission fail CSRF validation.
 	s.PagesHandler.CSRFToken = func(r *http.Request) string {
-		return GetCSRFToken(r, "csrf_token")
+		return GetCSRFToken(r, handler.CSRFCookieName)
 	}
 	if s.config != nil {
 		s.PagesHandler.WebUI = &s.config.Web.UI
@@ -1879,9 +1881,13 @@ func (s *Server) buildHandler() http.Handler {
 				routePath = "/"
 			}
 			if route.OperationID == "v1Mcp" || route.OperationID == "reportBrowser" {
-				r.Handle(routePath, bindRoutePathParams(route, route.Handler))
+				handler := bindRoutePathParams(route, route.Handler)
+				handler = withRouteDeadline(route, handler, readDeadline, writeDeadline)
+				r.Handle(routePath, s.withTransferLimit(route, handler))
 			} else {
 				handler := bindRoutePathParams(route, route.Handler)
+				handler = withRouteDeadline(route, handler, readDeadline, writeDeadline)
+				handler = s.withTransferLimit(route, handler)
 				r.Method(route.Method, routePath, handler)
 				if route.Method == http.MethodGet {
 					r.Method(http.MethodHead, routePath, headOnlyHandler(handler))
@@ -1890,11 +1896,13 @@ func (s *Server) buildHandler() http.Handler {
 		}
 		if s.SpecialHandler != nil {
 			s.SpecialHandler.APIV1OperationIDs = s.apiOperationIDs
-			s.SpecialHandler.APIV1Routes = append([]swagger.Route(nil), routes...)
+			s.SpecialHandler.APIV1RouteDefinitions = append([]swagger.Route(nil), routes...)
 		}
 	})
 	if apiRootRoute != nil {
 		rootHandler := bindRoutePathParams(*apiRootRoute, apiRootRoute.Handler)
+		rootHandler = withRouteDeadline(*apiRootRoute, rootHandler, readDeadline, writeDeadline)
+		rootHandler = s.withTransferLimit(*apiRootRoute, rootHandler)
 		r.Method(apiRootRoute.Method, apiRootRoute.Path, rootHandler)
 		r.Method(http.MethodHead, apiRootRoute.Path, headOnlyHandler(rootHandler))
 	}
@@ -1909,11 +1917,15 @@ func (s *Server) buildHandler() http.Handler {
 			routePath = route.Path
 		}
 		if strings.HasPrefix(route.Path, "/server/tor/") && route.Internal {
-			r.Handle(route.Path, torControlRouteHandler(route))
+			handler := withRouteDeadline(route, torControlRouteHandler(route), readDeadline, writeDeadline)
+			r.Handle(route.Path, s.withTransferLimit(route, handler))
 		} else if route.OperationID == "mcpRootAlias" {
-			r.Handle(routePath, route.Handler)
+			handler := withRouteDeadline(route, route.Handler, readDeadline, writeDeadline)
+			r.Handle(routePath, s.withTransferLimit(route, handler))
 		} else {
 			handler := bindRoutePathParams(route, route.Handler)
+			handler = withRouteDeadline(route, handler, readDeadline, writeDeadline)
+			handler = s.withTransferLimit(route, handler)
 			r.Method(route.Method, routePath, handler)
 			if route.Method == http.MethodGet {
 				r.Method(http.MethodHead, routePath, headOnlyHandler(handler))
@@ -1927,15 +1939,17 @@ func (s *Server) buildHandler() http.Handler {
 
 	// IP lookup catch-all for /{ip} requests
 	// Handles IPv4 like /8.8.8.8 and IPv6 like /2001:4860:4860::8888
-	r.NotFound(s.ipLookupOrNotFound())
-	r.MethodNotAllowed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	notFoundHandler := withRouteDeadline(swagger.Route{}, s.ipLookupOrNotFound(), readDeadline, writeDeadline)
+	r.NotFound(notFoundHandler.ServeHTTP)
+	methodNotAllowedHandler := withRouteDeadline(swagger.Route{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, apiPrefix) {
 			handler.SendAPIResponseErrorForRequest(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "errors.method_not_allowed", nil)
 			return
 		}
 		message := i18n.T(i18n.WithLang(r.Context(), i18n.DetectLocale(r)), "errors.method_not_allowed")
 		http.Error(w, message, http.StatusMethodNotAllowed)
-	}))
+	}), readDeadline, writeDeadline)
+	r.MethodNotAllowed(methodNotAllowedHandler.ServeHTTP)
 
 	// Apply CORS middleware per AI.md spec
 	// Uses github.com/rs/cors with configuration from server.yml.
@@ -2068,6 +2082,10 @@ type baseURLResponseWriter struct {
 	wrote  bool
 }
 
+func (w *baseURLResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 func (w *baseURLResponseWriter) WriteHeader(status int) {
 	if w.wrote {
 		return
@@ -2110,10 +2128,6 @@ func (w *baseURLResponseWriter) Push(target string, options *http.PushOptions) e
 		return http.ErrNotSupported
 	}
 	return pusher.Push(target, options)
-}
-
-func (w *baseURLResponseWriter) Unwrap() http.ResponseWriter {
-	return w.ResponseWriter
 }
 
 func learnTrustedProxyCORSOrigins(next http.Handler, trust *netutil.TrustResolver, learned *sync.Map) http.Handler {
@@ -2401,7 +2415,8 @@ func (s *Server) autodiscoverHandler() http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		// Write errors are unrecoverable once headers are sent; log is not actionable here.
-		w.Write(data) //nolint:errcheck
+		//nolint:errcheck
+		w.Write(data)
 	}
 }
 
@@ -2642,11 +2657,10 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 		}
 
 		if s.logManager != nil {
-			loggedIP := s.browserReportLogIP(clientIP)
 			nonCSPCount := 0
 			for _, report := range reports {
 				if blockedURI, directive, ok := cspReportFields(report); ok {
-					s.logManager.WriteSecurity("security.csp_violation blocked_uri="+blockedURI+" violated_directive="+directive, loggedIP)
+					s.logManager.WriteSecurity("security.csp_violation blocked_uri="+blockedURI+" violated_directive="+directive, clientIP)
 					s.logManager.WriteRequestAudit(applog.AuditEvent{
 						Event: "security.csp_violation", Source: "api", Category: "security", Severity: "warn", Result: "failure",
 						Actor:   applog.AuditActor{Type: "anonymous", IP: clientIP},
@@ -2657,7 +2671,7 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 				nonCSPCount++
 			}
 			if nonCSPCount > 0 {
-				s.logManager.WriteSecurity(fmt.Sprintf("security.browser_report route=%s media_type=%s report_count=%d", currentReportType, mediaType, nonCSPCount), loggedIP)
+				s.logManager.WriteSecurity(fmt.Sprintf("security.browser_report route=%s media_type=%s report_count=%d", currentReportType, mediaType, nonCSPCount), clientIP)
 				s.logManager.WriteRequestAudit(applog.AuditEvent{
 					Event: "security.browser_report", Source: "api", Category: "security", Severity: "info", Result: "success",
 					Actor: applog.AuditActor{Type: "anonymous", IP: clientIP},
@@ -2670,21 +2684,6 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 
 		w.WriteHeader(http.StatusNoContent)
 	}
-}
-
-func (s *Server) browserReportLogIP(clientIP string) string {
-	day := time.Now().UTC().Format("2006-01-02")
-	s.reportIPMu.Lock()
-	defer s.reportIPMu.Unlock()
-	if s.reportIPDay != day {
-		if _, err := cryptorand.Read(s.reportIPSalt[:]); err != nil {
-			return "redacted"
-		}
-		s.reportIPDay = day
-	}
-	mac := hmac.New(sha256.New, s.reportIPSalt[:])
-	_, _ = mac.Write([]byte(clientIP))
-	return "sha256:" + hex.EncodeToString(mac.Sum(nil))
 }
 
 func decodeBrowserReports(body []byte, mediaType string) (bool, []map[string]any) {
@@ -2946,7 +2945,7 @@ func csrfConfigFrom(c config.CSRFConfig) CSRFConfig {
 		CookieName:  def.CookieName,
 		HeaderName:  def.HeaderName,
 		FormField:   def.FormField,
-		SameSite:    http.SameSiteStrictMode,
+		SameSite:    http.SameSiteLaxMode,
 		ExemptPaths: append(def.ExemptPaths, c.ExemptPaths...),
 	}
 	switch c.Secure {

@@ -60,6 +60,57 @@ func TestWindowsServiceDirectoriesUseResolvedPaths(t *testing.T) {
 	}
 }
 
+func TestWindowsUserTaskCreateUsesCurrentUserLogon(t *testing.T) {
+	got := windowsUserTaskCreateArgs(`C:\Users\Alice\AppData\Local\IPGaze\ipgaze.exe`)
+	want := []string{"/Create", "/SC", "ONLOGON", "/TN", appName,
+		"/TR", `"C:\Users\Alice\AppData\Local\IPGaze\ipgaze.exe"`, "/F"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("windowsUserTaskCreateArgs() = %#v, want %#v", got, want)
+	}
+}
+
+func TestParseWindowsTaskStatus(t *testing.T) {
+	tests := []struct {
+		name       string
+		output     string
+		wantRun    bool
+		wantEnable bool
+	}{
+		{name: "ready", output: "TaskName: \\ipgaze\nStatus: Ready\n", wantEnable: true},
+		{name: "running", output: "TaskName: \\ipgaze\nStatus: Running\n", wantRun: true, wantEnable: true},
+		{name: "disabled", output: "TaskName: \\ipgaze\nStatus: Disabled\n"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			running, enabled := parseWindowsTaskStatus(test.output)
+			if running != test.wantRun || enabled != test.wantEnable {
+				t.Fatalf("parseWindowsTaskStatus() = (%t, %t), want (%t, %t)", running, enabled, test.wantRun, test.wantEnable)
+			}
+		})
+	}
+}
+
+func TestUniqueWindowsProcessIDForPath(t *testing.T) {
+	path := `C:\Users\Alice\AppData\Local\IPGaze\ipgaze.exe`
+	tests := []struct {
+		name      string
+		processes []windowsProcessIdentity
+		want      string
+	}{
+		{name: "one exact executable", processes: []windowsProcessIdentity{{PID: 321, Path: path}}, want: "321"},
+		{name: "different executable", processes: []windowsProcessIdentity{{PID: 321, Path: `C:\Other\ipgaze.exe`}}},
+		{name: "ambiguous exact executables", processes: []windowsProcessIdentity{{PID: 321, Path: path}, {PID: 322, Path: path}}},
+		{name: "ignore zero PID", processes: []windowsProcessIdentity{{PID: 0, Path: path}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := uniqueWindowsProcessIDForPath(path, test.processes); got != test.want {
+				t.Fatalf("uniqueWindowsProcessIDForPath() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestWindowsDaemonizeUsesSelectedLanguage(t *testing.T) {
 	read, write, err := os.Pipe()
 	if err != nil {

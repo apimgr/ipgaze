@@ -24,7 +24,7 @@ import (
 type CSRFConfig struct {
 	// Enabled controls whether CSRF protection is active. Default: true.
 	Enabled bool
-	// CookieName is the name of the CSRF cookie. Default: "csrf_token".
+	// CookieName is the project-scoped CSRF cookie name.
 	CookieName string
 	// HeaderName is the header used for AJAX requests. Default: "X-CSRF-Token".
 	HeaderName string
@@ -32,7 +32,7 @@ type CSRFConfig struct {
 	FormField string
 	// Secure sets the Secure flag on the cookie. Default: auto (true if HTTPS).
 	Secure *bool
-	// SameSite sets the SameSite attribute. Default: Strict.
+	// SameSite sets the SameSite attribute. Default: Lax.
 	SameSite http.SameSite
 	// ExemptPaths is a list of path patterns exempt from CSRF validation.
 	// Supports glob patterns (e.g., /api/v1/webhooks/*).
@@ -53,11 +53,11 @@ type CSRFConfig struct {
 func DefaultCSRFConfig() CSRFConfig {
 	return CSRFConfig{
 		Enabled:            true,
-		CookieName:         "csrf_token",
+		CookieName:         handler.CSRFCookieName,
 		HeaderName:         "X-CSRF-Token",
 		FormField:          "csrf_token",
 		Secure:             nil,
-		SameSite:           http.SameSiteStrictMode,
+		SameSite:           http.SameSiteLaxMode,
 		OwnerCookieName:    handler.OwnerTokenCookieName,
 		SecFetchValidation: true,
 		ExemptPaths: []string{
@@ -242,6 +242,7 @@ func isCSRFBackendPath(requestPath string) bool {
 // same-response template rendering.
 func ensureCSRFCookie(w http.ResponseWriter, r *http.Request, cfg CSRFConfig, secure bool) (string, error) {
 	if cookie, err := r.Cookie(cfg.CookieName); err == nil && validCSRFCookie(cookie.Value, cfg.Secret, ownerCookieValue(r, cfg)) {
+		setCSRFCookieWithToken(w, cfg, secure, cookie.Value)
 		return cookie.Value, nil
 	}
 	token, err := generateCSRFToken(cfg.Secret, ownerCookieValue(r, cfg))
@@ -258,6 +259,7 @@ func setCSRFCookieWithToken(w http.ResponseWriter, cfg CSRFConfig, secure bool, 
 		Name:     cfg.CookieName,
 		Value:    token,
 		Path:     "/",
+		MaxAge:   30 * 24 * 60 * 60,
 		Secure:   secure,
 		HttpOnly: false,
 		SameSite: cfg.SameSite,
@@ -449,7 +451,7 @@ func GetCSRFToken(r *http.Request, cookieName string) string {
 		return t
 	}
 	if cookieName == "" {
-		cookieName = "csrf_token"
+		cookieName = handler.CSRFCookieName
 	}
 	if cookie, err := r.Cookie(cookieName); err == nil {
 		return cookie.Value

@@ -21,7 +21,7 @@ import (
 	serverhandler "github.com/apimgr/ipgaze/src/server/handler"
 )
 
-func TestMaintenanceRecoveryEmailHonorsOnExitToggle(t *testing.T) {
+func TestMaintenanceRecoveryEmailHonorsEventList(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		cause     string
@@ -52,8 +52,14 @@ func TestMaintenanceRecoveryEmailHonorsOnExitToggle(t *testing.T) {
 				t.Fatalf("parse SMTP port: %v", err)
 			}
 			dataDir := t.TempDir()
+			logDir := t.TempDir()
+			manager, err := applog.NewManager(logDir, applog.DefaultConfig())
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			defer manager.Close()
 			cfg := config.DefaultConfig()
-			cfg.Server.Maintenance.Notify.OnExit = test.onExit
+			cfg.Notify.Email.Events = cfg.Notify.Email.Events.Set("maintenance_recovered", test.onExit)
 			cfg.Server.Contact.Admin.Email = "admin@example.test"
 			srv := &Server{
 				DataDir:       dataDir,
@@ -62,14 +68,19 @@ func TestMaintenanceRecoveryEmailHonorsOnExitToggle(t *testing.T) {
 				emailMgr: email.NewEmailManager(email.SMTPConfig{
 					Enabled: true, Host: host, Port: port, From: "no-reply@example.test", TLS: "none",
 				}, ""),
+				logManager: manager,
 			}
 			srv.maintenance.active.Store(true)
 			srv.maintenance.since = time.Now().Add(-time.Minute)
-			if test.marker {
-				if err := os.WriteFile(srv.maintenanceExhaustedPath(), []byte("attempts=1\n"), 0o600); err != nil {
-					t.Fatalf("write exhausted marker: %v", err)
-				}
+			srv.maintenance.code = maintenanceCodeDatabase
+			episodeID := "018f0f7e-7b8c-7abc-8def-0123456789ab"
+			episode := maintenanceEpisode{EpisodeID: episodeID, Reason: maintenanceCodeDatabase, Since: srv.maintenance.since.UTC().Format(time.RFC3339Nano), Phase: "open"}
+			if err := srv.writeMaintenanceEpisode(episode); err != nil {
+				t.Fatalf("write maintenance state: %v", err)
 			}
+			srv.maintenance.episodeID = episodeID
+			srv.maintenance.episodeDisk = test.marker
+			srv.maintenance.durable = true
 			srv.ExitMaintenance()
 
 			if test.wantEmail {
@@ -82,17 +93,17 @@ func TestMaintenanceRecoveryEmailHonorsOnExitToggle(t *testing.T) {
 						t.Fatalf("recovery email has incorrect health status or missing recovered_at value: %s", message)
 					}
 				case <-time.After(3 * time.Second):
-					t.Fatal("recovery email was not sent while notify.on_exit was true")
+					t.Fatal("recovery email was not sent while maintenance_recovered was listed")
 				}
 			} else {
 				select {
 				case message := <-messages:
-					t.Fatalf("recovery email sent while notify.on_exit was false: %s", message)
+					t.Fatalf("recovery email sent while maintenance_recovered was not listed: %s", message)
 				case <-time.After(100 * time.Millisecond):
 				}
 			}
-			if test.marker && srv.hasMaintenanceExhaustionMarker() {
-				t.Fatal("operator-restart marker remains after successful recovery email")
+			if _, err := os.Stat(srv.maintenanceStatePath()); !os.IsNotExist(err) {
+				t.Fatalf("maintenance state remains after recovery: %v", err)
 			}
 		})
 	}
@@ -333,11 +344,12 @@ func TestOperatorRestartRecoveryWritesAuditEventWhenEmailIsDisabled(t *testing.T
 	defer manager.Close()
 	dataDir := t.TempDir()
 	cfg := config.DefaultConfig()
-	cfg.Server.Maintenance.Notify.OnExit = false
+	cfg.Notify.Email.Events = cfg.Notify.Email.Events.Set("maintenance_recovered", false)
 	srv := &Server{DataDir: dataDir, config: cfg, logManager: manager}
-	since := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339)
-	if err := os.WriteFile(srv.maintenanceExhaustedPath(), []byte("attempts=1\nsince="+since+"\n"), 0o600); err != nil {
-		t.Fatalf("write exhausted marker: %v", err)
+	statePath := filepath.Join(dataDir, "maintenance-state.json")
+	state := `{"episode_id":"018f0f7e-7b8c-7abc-8def-0123456789ab","reason":"database_connection","since":"2024-01-01T00:00:00Z","phase":"open"}`
+	if err := os.WriteFile(statePath, []byte(state), 0o600); err != nil {
+		t.Fatalf("write maintenance state: %v", err)
 	}
 
 	srv.notifyMaintenanceRecovered(false)
@@ -347,27 +359,50 @@ func TestOperatorRestartRecoveryWritesAuditEventWhenEmailIsDisabled(t *testing.T
 	if err != nil {
 		t.Fatalf("read audit.log: %v", err)
 	}
-	var event applog.AuditEvent
+	var event struct {
+		Metadata struct {
+			EventCode string `json:"event_code"`
+		} `json:"metadata"`
+		Actor struct {
+			User struct {
+				Type string `json:"type"`
+			} `json:"user"`
+		} `json:"actor"`
+		Unmapped struct {
+			Reason  string         `json:"reason"`
+			Source  string         `json:"source"`
+			Details map[string]any `json:"details"`
+		} `json:"unmapped"`
+		StatusID int `json:"status_id"`
+	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(string(audit))), &event); err != nil {
 		t.Fatalf("parse audit event: %v", err)
 	}
-	if event.Event != "server.maintenance_exited" || event.Actor.Type != "system" || event.Reason != "operator_restart" || event.Result != "success" {
+	if event.Metadata.EventCode != "server.maintenance_exited" || event.Actor.User.Type != "system" || event.Unmapped.Reason != "operator_restart" || event.StatusID != 1 {
 		t.Fatalf("operator restart audit event = %+v", event)
 	}
-	if event.Source != "" {
-		t.Fatalf("operator restart audit source = %q, want omitted for startup recovery", event.Source)
+	if event.Unmapped.Source != "" {
+		t.Fatalf("operator restart audit source = %q, want omitted for startup recovery", event.Unmapped.Source)
 	}
-	if event.Details["cause"] != "operator_restart" {
-		t.Fatalf("operator restart audit details = %#v", event.Details)
+	if event.Unmapped.Details["cause"] != "operator_restart" || event.Unmapped.Details["episode_id"] != "018f0f7e-7b8c-7abc-8def-0123456789ab" {
+		t.Fatalf("operator restart audit details = %#v", event.Unmapped.Details)
 	}
-	if event.Details["duration"] == nil {
-		t.Fatalf("operator restart audit details omit duration: %#v", event.Details)
+	count := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(audit)), "\n") {
+		var recorded struct {
+			Metadata struct {
+				EventCode string `json:"event_code"`
+			} `json:"metadata"`
+		}
+		if json.Unmarshal([]byte(line), &recorded) == nil && recorded.Metadata.EventCode == "server.maintenance_exited" {
+			count++
+		}
 	}
-	if count := strings.Count(string(audit), "server.maintenance_exited"); count != 1 {
+	if count != 1 {
 		t.Fatalf("operator restart audit event count = %d, want one", count)
 	}
-	if srv.hasMaintenanceExhaustionMarker() {
-		t.Fatal("operator restart marker remains after suppressed notification")
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("maintenance state remains after suppressed notification: stat error = %v", err)
 	}
 }
 
@@ -400,8 +435,8 @@ func TestMaintenanceSelfHealingStopsAtConfiguredAttemptLimit(t *testing.T) {
 	if srv.maintenance.attempts != 1 {
 		t.Fatalf("attempts after exhausted retry = %d, want unchanged at 1", srv.maintenance.attempts)
 	}
-	if !srv.hasMaintenanceExhaustionMarker() {
-		t.Fatal("exhausted maintenance state was not persisted for the operator restart")
+	if _, err := os.Stat(srv.maintenanceStatePath()); err != nil {
+		t.Fatalf("open maintenance state was not persisted: %v", err)
 	}
 	manager.Close()
 	closed = true
@@ -411,14 +446,21 @@ func TestMaintenanceSelfHealingStopsAtConfiguredAttemptLimit(t *testing.T) {
 	}
 	var foundExhaustion bool
 	for _, line := range strings.Split(strings.TrimSpace(string(audit)), "\n") {
-		var event applog.AuditEvent
+		var event struct {
+			Metadata struct {
+				EventCode string `json:"event_code"`
+			} `json:"metadata"`
+			Unmapped struct {
+				Details map[string]any `json:"details"`
+			} `json:"unmapped"`
+		}
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			t.Fatalf("decode audit event: %v", err)
 		}
-		if event.Event == "server.self_healing_exhausted" {
+		if event.Metadata.EventCode == "server.self_healing_exhausted" {
 			foundExhaustion = true
-			if event.Details["attempts"] != float64(1) || event.Details["reason"] != maintenanceCodeDatabase {
-				t.Fatalf("exhaustion event details = %#v, want attempt 1 and database reason", event.Details)
+			if event.Unmapped.Details["attempts"] != float64(1) || event.Unmapped.Details["reason"] != maintenanceCodeDatabase {
+				t.Fatalf("exhaustion event details = %#v, want attempt 1 and database reason", event.Unmapped.Details)
 			}
 		}
 	}

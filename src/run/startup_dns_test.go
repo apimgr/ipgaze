@@ -35,8 +35,8 @@ func TestSyncDNSCredentialStateClearsValidationAfterCredentialChange(t *testing.
 	key := []byte("0123456789abcdef0123456789abcdef")
 	cfg := config.DefaultConfig()
 	cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(key)
-	cfg.Server.SSL.LetsEncrypt.DNSProvider = "cloudflare"
-	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = map[string]string{
+	cfg.Server.SSL.LetsEncrypt.DNS.Provider = "cloudflare"
+	cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values = map[string]string{
 		"CF_DNS_API_TOKEN": sealTestDNSCredential(t, key, "old-token"),
 	}
 	if err := syncDNSCredentialState(store, cfg); err != nil {
@@ -45,7 +45,7 @@ func TestSyncDNSCredentialStateClearsValidationAfterCredentialChange(t *testing.
 	if _, err := store.Exec(`INSERT INTO app_secrets (name,value,updated_at) VALUES ('dns_validated_at',?,?)`, time.Now().UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatalf("insert validation timestamp: %v", err)
 	}
-	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values["CF_DNS_API_TOKEN"] = sealTestDNSCredential(t, key, "new-token")
+	cfg.Server.SSL.LetsEncrypt.DNS.Credentials.Values["CF_DNS_API_TOKEN"] = sealTestDNSCredential(t, key, "new-token")
 	if err := syncReloadedDNSCredentialState(store, cfg); err != nil {
 		t.Fatalf("changed syncReloadedDNSCredentialState: %v", err)
 	}

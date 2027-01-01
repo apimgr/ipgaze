@@ -6,13 +6,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func removeEmptyGeneratedConfigNode(root *yaml.Node, path string) {
-	node := findConfigNode(root, path)
-	if node != nil && node.Kind == yaml.MappingNode && len(node.Content) == 0 {
-		removeGeneratedConfigNode(root, path)
-	}
-}
-
 func moveGeneratedConfigNode(root *yaml.Node, oldPath, newPath string) bool {
 	oldNode := findConfigNode(root, oldPath)
 	if oldNode == nil {

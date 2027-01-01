@@ -13,7 +13,7 @@ import (
 )
 
 func main() {
-	run.ConfigureBuildInfo(Version, CommitID, BuildDate, BuildEpoch, OfficialSite)
+	run.ConfigureBuildInfo(Version, CommitID, BuildDate, BuildEpoch, OfficialSite, ipgaze_SPEC_VERSION, AppReset, AppResetCutoff, AppResetBaseCutoff, AppResetFloor)
 	flag.CommandLine = newCommandFlagSet(filepath.Base(os.Args[0]))
 	run.RegisterFlags(flag.CommandLine)
 	args := os.Args[1:]
@@ -42,7 +42,7 @@ func main() {
 	}
 	cfg, err := run.BuildConfig()
 	if err != nil {
-		if code := run.ExitCode(err, 78); code != 78 {
+		if code := run.ResolveExitCode(err, 78); code != 78 {
 			fmt.Fprintln(os.Stderr, runtimeErrorMessage(run.OutputLanguage(), filepath.Base(os.Args[0]), err.Error()))
 			os.Exit(code)
 		}
@@ -57,13 +57,13 @@ func main() {
 	cfg.OfficialSite = OfficialSite
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := run.Run(ctx, cfg); err != nil {
-		if run.ExitCode(err, 1) == 2 {
+	if err := run.RunIPGazeServer(ctx, cfg); err != nil {
+		if run.ResolveExitCode(err, 1) == 2 {
 			fmt.Fprintln(os.Stderr, usageErrorMessage(run.OutputLanguage(), filepath.Base(os.Args[0]), err))
 			os.Exit(2)
 		}
 		fmt.Fprintln(os.Stderr, runtimeErrorMessage(run.OutputLanguage(), filepath.Base(os.Args[0]), err.Error()))
-		os.Exit(run.ExitCode(err, 1))
+		os.Exit(run.ResolveExitCode(err, 1))
 	}
 }
 

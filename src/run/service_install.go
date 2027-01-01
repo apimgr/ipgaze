@@ -16,6 +16,22 @@ func hasUserServiceInstallPath(goos string, serviceType svcmgr.ServiceType) bool
 		return serviceType == svcmgr.ServiceSystemd
 	case "darwin":
 		return serviceType == svcmgr.ServiceLaunchd
+	case "windows":
+		return serviceType == svcmgr.ServiceWindows
+	default:
+		return false
+	}
+}
+
+func requiresServiceElevation(command string, elevated, currentUserServiceInstalled bool) bool {
+	if elevated {
+		return false
+	}
+	switch command {
+	case "--install":
+		return true
+	case "--uninstall":
+		return !currentUserServiceInstalled
 	default:
 		return false
 	}

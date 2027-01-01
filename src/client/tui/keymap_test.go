@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -64,9 +65,9 @@ func TestKeyMap_QuestionMarkTogglesHelp(t *testing.T) {
 	}
 }
 
-func TestTUIViewInventoryIncludesLookupAndPortCheckInHelpOrder(t *testing.T) {
+func TestTUIViewInventoryIncludesEveryServerFacingCommandInHelpOrder(t *testing.T) {
 	got := ViewInventory()
-	want := []string{"lookup", "port-check"}
+	want := []string{"lookup", "port-check", "owner-tokens", "update-check", "update-install"}
 	if len(got) != len(want) {
 		t.Fatalf("view inventory = %v, want %v", got, want)
 	}
@@ -74,6 +75,115 @@ func TestTUIViewInventoryIncludesLookupAndPortCheckInHelpOrder(t *testing.T) {
 		if got[index] != want[index] {
 			t.Errorf("view inventory[%d] = %q, want %q", index, got[index], want[index])
 		}
+	}
+}
+
+func TestUpdateCheckMenuRunsServerCommandAndRendersResult(t *testing.T) {
+	m := newModel()
+	called := false
+	m.SetUpdateCheckCommand(func() tea.Cmd {
+		called = true
+		return func() tea.Msg { return UpdateCheckResultMsg{Message: "Update available: 1.0.0 to 1.1.0"} }
+	})
+	updated, command := m.Update(runeKey('4'))
+	m = updated.(Model)
+	if !called || m.state != stateUpdateChecking {
+		t.Fatalf("update menu selection called=%t state=%v, want called and checking", called, m.state)
+	}
+	updated, _ = m.Update(command())
+	result, ok := updated.(Model)
+	if !ok || result.state != stateUpdateResult || !strings.Contains(result.View().Content, "1.0.0 to 1.1.0") || !strings.Contains(result.View().Content, "[i]") {
+		t.Fatalf("update check result = %#v, want rendered available version", updated)
+	}
+}
+
+func TestUpdateInstallRequiresConfirmationAndShowsResult(t *testing.T) {
+	m := newModel()
+	m.state = stateUpdateResult
+	called := false
+	m.SetUpdateInstallCommand(func() tea.Cmd {
+		called = true
+		return func() tea.Msg { return UpdateInstallResultMsg{Message: "Update complete."} }
+	})
+
+	m = press(t, m, runeKey('i'))
+	if m.state != stateUpdateConfirm {
+		t.Fatalf("install shortcut state = %v, want confirmation", m.state)
+	}
+	m = press(t, m, runeKey('n'))
+	if m.state != stateUpdateResult || called {
+		t.Fatalf("cancelled install state=%v called=%t, want result and no install", m.state, called)
+	}
+
+	m = press(t, m, runeKey('i'))
+	updated, command := m.Update(runeKey('y'))
+	m = updated.(Model)
+	if !called || m.state != stateUpdateInstalling || command == nil {
+		t.Fatalf("confirmed install called=%t state=%v command=%v", called, m.state, command != nil)
+	}
+	updated, _ = m.Update(command())
+	result, ok := updated.(Model)
+	if !ok || result.state != stateUpdateResult || !strings.Contains(result.View().Content, "Update complete.") {
+		t.Fatalf("install result = %#v, want rendered completed update", updated)
+	}
+}
+
+func TestUpdateInstallErrorRendersFailureState(t *testing.T) {
+	m := newModel()
+	m.state = stateUpdateInstalling
+	updated, _ := m.Update(UpdateInstallResultMsg{Err: errors.New("download failed")})
+	result, ok := updated.(Model)
+	if !ok || result.state != stateUpdateError || !strings.Contains(result.View().Content, "download failed") {
+		t.Fatalf("install error = %#v, want rendered failure state", updated)
+	}
+}
+
+func TestOwnerTokenCreateViewPassesScopeAndExpiry(t *testing.T) {
+	m := newModel()
+	m.state = stateOwnerTokens
+	var gotName, gotScope, gotExpiry string
+	m.SetOwnerTokenCommands(OwnerTokenCommands{
+		CreateLinked: func(name, scope, expires string) tea.Cmd {
+			gotName, gotScope, gotExpiry = name, scope, expires
+			return func() tea.Msg { return OwnerTokenMutationResultMsg{Message: "linked_created"} }
+		},
+	})
+	m = press(t, m, runeKey('c'), runeKey('c'), runeKey('i'), runeKey(' '), runeKey('r'), runeKey('e'), runeKey('a'), runeKey('d'), runeKey('e'), runeKey('r'), tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if m.ownerTokenConfirm != "create-scope" {
+		t.Fatalf("after token name, prompt state = %q, want create-scope", m.ownerTokenConfirm)
+	}
+	m = press(t, m, runeKey('r'), runeKey('e'), runeKey('a'), runeKey('d'), tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if m.ownerTokenConfirm != "create-expiry" {
+		t.Fatalf("after token scope, prompt state = %q, want create-expiry", m.ownerTokenConfirm)
+	}
+	m = press(t, m, runeKey('3'), runeKey('0'), runeKey('d'), tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if gotName != "ci reader" || gotScope != api.OwnerTokenScopeRead || gotExpiry != "30d" {
+		t.Fatalf("CreateLinked args = (%q, %q, %q), want (ci reader, read, 30d)", gotName, gotScope, gotExpiry)
+	}
+}
+
+func TestOwnerTokenUpdateViewPassesExpiry(t *testing.T) {
+	m := newModel()
+	m.state = stateOwnerTokens
+	m.ownerTokenList = &api.OwnerTokenList{Linked: []api.OwnerToken{{ID: "token-id", Name: "automation"}}}
+	var gotID, gotName, gotExpiry string
+	m.SetOwnerTokenCommands(OwnerTokenCommands{
+		UpdateLinked: func(id, name, expires string) tea.Cmd {
+			gotID, gotName, gotExpiry = id, name, expires
+			return func() tea.Msg { return OwnerTokenMutationResultMsg{Message: "linked_updated"} }
+		},
+	})
+	m = press(t, m, runeKey('u'))
+	for range m.ownerTokenInput {
+		m = press(t, m, tea.KeyPressMsg(tea.Key{Code: tea.KeyBackspace}))
+	}
+	m = press(t, m, runeKey('w'), runeKey('o'), runeKey('r'), runeKey('k'), tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if m.ownerTokenConfirm != "update-expiry" {
+		t.Fatalf("after token name, prompt state = %q, want update-expiry", m.ownerTokenConfirm)
+	}
+	m = press(t, m, runeKey('9'), runeKey('0'), runeKey('d'), tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if gotID != "token-id" || gotName != "work" || gotExpiry != "90d" {
+		t.Fatalf("UpdateLinked args = (%q, %q, %q), want (token-id, work, 90d)", gotID, gotName, gotExpiry)
 	}
 }
 

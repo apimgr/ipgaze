@@ -121,6 +121,24 @@ func TestManager_NilSafe(t *testing.T) {
 	m.Close()
 }
 
+func TestWriteAccessRemovesControlCharacters(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	m, err := NewManager(dir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.WriteAccess("first\nforged\tline\x1b\u0085\u009f")
+	m.Close()
+	data, err := os.ReadFile(filepath.Join(dir, "access.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "firstforgedline\n"; got != want {
+		t.Fatalf("access log = %q, want %q", got, want)
+	}
+}
+
 func TestManager_AuditJSON(t *testing.T) {
 	dir := t.TempDir()
 	cfg := DefaultConfig()
@@ -142,31 +160,133 @@ func TestManager_AuditJSON(t *testing.T) {
 		t.Fatalf("expected 1 audit line, got %d", len(lines))
 	}
 
-	var evt AuditEvent
+	var evt struct {
+		ClassUID int   `json:"class_uid"`
+		TypeUID  int   `json:"type_uid"`
+		Time     int64 `json:"time"`
+		Metadata struct {
+			UID       string `json:"uid"`
+			EventCode string `json:"event_code"`
+			Version   string `json:"version"`
+		} `json:"metadata"`
+		Actor struct {
+			User struct {
+				Type string `json:"type"`
+			} `json:"user"`
+		} `json:"actor"`
+		Unmapped struct {
+			Category string         `json:"category"`
+			Prev     string         `json:"prev"`
+			Details  map[string]any `json:"details"`
+		} `json:"unmapped"`
+		SourceEndpoint map[string]string `json:"src_endpoint"`
+	}
 	if err := json.Unmarshal([]byte(lines[0]), &evt); err != nil {
 		t.Fatalf("unmarshal audit event: %v", err)
 	}
-	if evt.Event != "config.updated" {
-		t.Errorf("Event: got %q, want %q", evt.Event, "config.updated")
+	if evt.Metadata.EventCode != "config.updated" {
+		t.Errorf("event_code: got %q, want %q", evt.Metadata.EventCode, "config.updated")
 	}
-	if evt.Category != "config" {
-		t.Errorf("Category: got %q, want %q", evt.Category, "config")
+	if evt.Unmapped.Category != "config" {
+		t.Errorf("category: got %q, want %q", evt.Unmapped.Category, "config")
 	}
-	if evt.Actor.IP != "10.0.0.1" {
-		t.Errorf("Actor.IP: got %q, want %q", evt.Actor.IP, "10.0.0.1")
+	if _, exists := evt.SourceEndpoint["ip"]; exists {
+		t.Errorf("src_endpoint.ip should be omitted outside PCI DSS mode")
 	}
-	if evt.Actor.Type != "operator" {
-		t.Errorf("Actor.Type: got %q, want operator", evt.Actor.Type)
+	if evt.Actor.User.Type != "admin" {
+		t.Errorf("actor.user.type: got %q, want admin", evt.Actor.User.Type)
 	}
-	if len(evt.ID) != 26 {
-		t.Errorf("ID: got %q, want a canonical 26-character ULID", evt.ID)
+	if len(evt.Metadata.UID) != 26 {
+		t.Errorf("metadata.uid: got %q, want a canonical 26-character ULID", evt.Metadata.UID)
 	}
-	if evt.Prev != emptyAuditHash {
-		t.Errorf("Prev = %q, want the zero hash for the first entry", evt.Prev)
+	if evt.Unmapped.Prev != emptyAuditHash {
+		t.Errorf("unmapped.prev = %q, want the zero hash for the first entry", evt.Unmapped.Prev)
 	}
-	// Time must be valid RFC3339
-	if _, err := time.Parse(time.RFC3339Nano, evt.Time); err != nil {
-		t.Errorf("Time not valid RFC3339: %q", evt.Time)
+	if evt.ClassUID != 3004 || evt.TypeUID != 300403 {
+		t.Errorf("class/type uid = %d/%d, want 3004/300403", evt.ClassUID, evt.TypeUID)
+	}
+	if evt.Time <= 0 || evt.Metadata.Version != "1.10.0" {
+		t.Errorf("missing OCSF time or schema version: time=%d version=%q", evt.Time, evt.Metadata.Version)
+	}
+}
+
+func TestManager_AuditClientIPRequiresPCIDSSPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		enabled bool
+		want    string
+	}{
+		{name: "omitted by default"},
+		{name: "included for PCI DSS", enabled: true, want: "203.0.113.7"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := DefaultConfig()
+			cfg.Audit.IncludeClientIP = test.enabled
+			manager, err := NewManager(dir, cfg)
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			manager.WriteAnonymousAuditEvent("security.test", "security", "warn", "failure", "203.0.113.7", nil)
+			manager.Close()
+
+			data, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+			if err != nil {
+				t.Fatalf("read audit.log: %v", err)
+			}
+			var event struct {
+				SourceEndpoint map[string]string `json:"src_endpoint"`
+			}
+			if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &event); err != nil {
+				t.Fatalf("decode audit event: %v", err)
+			}
+			if event.SourceEndpoint["ip"] != test.want {
+				t.Errorf("src_endpoint.ip = %q, want %q", event.SourceEndpoint["ip"], test.want)
+			}
+		})
+	}
+}
+
+func TestManager_CEFFormatAndEscaping(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Audit.Format = "cef"
+	cfg.Audit.IncludeClientIP = true
+	manager, err := NewManager(dir, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	manager.WriteAudit(AuditEvent{
+		ID: "01JHZQ8M3K5N7P9R2T4V6W8X0Y", Event: "security.report_received",
+		Category: "security", Severity: "warn", Actor: AuditActor{Type: "operator", ID: "steward", IP: "203.0.113.7"},
+		Details: map[string]any{"field": "bad=value\\path\nnext"}, Result: "success", Prev: emptyAuditHash,
+	})
+	manager.Close()
+
+	data, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+	if err != nil {
+		t.Fatalf("read audit.log: %v", err)
+	}
+	line := strings.TrimSpace(string(data))
+	for _, expected := range []string{
+		"CEF:0|apimgr|ipgaze|", "|security.report_received|security.report_received|6|",
+		"rt=", "externalId=01JHZQ8M3K5N7P9R2T4V6W8X0Y", "cs3Label=actorType", "cs3=admin", "cs1Label=prev", "cs1=" + emptyAuditHash,
+		"src=203.0.113.7", `bad\=value\\\\path\\nnext`,
+	} {
+		if !strings.Contains(line, expected) {
+			t.Errorf("CEF audit line missing %q: %s", expected, line)
+		}
+	}
+	if broken := verifyAuditChainAt(dir, "audit.log"); broken != 0 {
+		t.Errorf("CEF audit chain broken at line %d", broken)
+	}
+}
+
+func TestNewManagerRejectsUnsupportedAuditFormat(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Audit.Format = "json"
+	if _, err := NewManager(t.TempDir(), cfg); err == nil {
+		t.Fatal("NewManager accepted unsupported audit format json")
 	}
 }
 
@@ -234,7 +354,7 @@ func TestAuditRotationReportsTamperedClosedFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tampered := strings.Replace(string(line), `"event":"before"`, `"event":"changed"`, 1)
+	tampered := strings.Replace(string(line), `"event_code":"before"`, `"event_code":"changed"`, 1)
 	if tampered == string(line) {
 		t.Fatal("could not prepare audit tamper fixture")
 	}
@@ -247,13 +367,13 @@ func TestAuditRotationReportsTamperedClosedFile(t *testing.T) {
 	m.WriteAuditEvent("", "after", "server", "info", "success", "", nil)
 	m.Close()
 
-	entries, err := os.ReadDir(dir)
+	entries, err := os.ReadDir(filepath.Join(dir, "audit"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	archive := ""
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "audit-") && strings.HasSuffix(entry.Name(), ".log") {
+		if strings.HasPrefix(entry.Name(), "audit.log.") && isArchiveName("audit.log", entry.Name()) {
 			archive = entry.Name()
 			break
 		}
@@ -265,7 +385,7 @@ func TestAuditRotationReportsTamperedClosedFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(current), `"event":"security.audit_chain_broken"`) || !strings.Contains(string(current), archive) {
+	if !strings.Contains(string(current), `"event_code":"security.audit_chain_broken"`) || !strings.Contains(string(current), archive) {
 		t.Fatalf("rotation did not report the tampered closed file: %s", current)
 	}
 	if broken := verifyAuditChainAt(dir, "audit.log"); broken != 0 {
@@ -275,7 +395,7 @@ func TestAuditRotationReportsTamperedClosedFile(t *testing.T) {
 
 func TestNewManagerReportsBrokenAuditChainOnce(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "audit.log"), []byte(`{"event":"edited"}`+"\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "audit.log"), []byte(`{"metadata":{"event_code":"edited"},"unmapped":{"prev":"wrong"}}`+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := DefaultConfig()
@@ -288,7 +408,7 @@ func TestNewManagerReportsBrokenAuditChainOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(first), `"event":"security.audit_chain_broken"`) {
+	if !strings.Contains(string(first), `"event_code":"security.audit_chain_broken"`) {
 		t.Fatalf("broken-chain event missing: %s", first)
 	}
 	assertSystemActorsHaveNoID(t, string(first))
@@ -301,7 +421,7 @@ func TestNewManagerReportsBrokenAuditChainOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(second), `"event":"security.audit_chain_broken"`) != 1 {
+	if strings.Count(string(second), `"event_code":"security.audit_chain_broken"`) != 1 {
 		t.Fatalf("broken-chain warning was repeated: %s", second)
 	}
 }
@@ -362,12 +482,14 @@ func TestManager_AuditUserAgentPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read audit.log: %v", err)
 			}
-			var event AuditEvent
+			var event struct {
+				Request map[string]string `json:"http_request"`
+			}
 			if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &event); err != nil {
 				t.Fatalf("decode audit event: %v", err)
 			}
-			if event.Actor.UserAgent != test.want {
-				t.Errorf("actor.user_agent = %q, want %q", event.Actor.UserAgent, test.want)
+			if event.Request["user_agent"] != test.want {
+				t.Errorf("http_request.user_agent = %q, want %q", event.Request["user_agent"], test.want)
 			}
 			if test.want == "" && strings.Contains(string(data), `"user_agent"`) {
 				t.Errorf("audit event contains omitted user_agent: %s", data)
@@ -380,13 +502,18 @@ func assertSystemActorsHaveNoID(t *testing.T, data string) {
 	t.Helper()
 	for _, line := range strings.Split(strings.TrimSpace(data), "\n") {
 		var event struct {
-			Actor AuditActor `json:"actor"`
+			Actor struct {
+				User struct {
+					Type string `json:"type"`
+					UID  string `json:"uid"`
+				} `json:"user"`
+			} `json:"actor"`
 		}
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			t.Fatalf("unmarshal audit event: %v", err)
 		}
-		if event.Actor.Type == "system" && event.Actor.ID != "" {
-			t.Errorf("system actor.id = %q; want omitted", event.Actor.ID)
+		if event.Actor.User.Type == "system" && event.Actor.User.UID != "" {
+			t.Errorf("system actor.user.uid = %q; want omitted", event.Actor.User.UID)
 		}
 	}
 }
@@ -404,12 +531,16 @@ func TestManager_AuditSourceJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read audit.log: %v", err)
 	}
-	var evt AuditEvent
+	var evt struct {
+		Unmapped struct {
+			Source string `json:"source"`
+		} `json:"unmapped"`
+	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(string(b))), &evt); err != nil {
 		t.Fatalf("unmarshal audit event: %v", err)
 	}
-	if evt.Source != "mcp" {
-		t.Errorf("Source: got %q, want mcp", evt.Source)
+	if evt.Unmapped.Source != "mcp" {
+		t.Errorf("unmapped.source: got %q, want mcp", evt.Unmapped.Source)
 	}
 }
 
@@ -504,8 +635,8 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Access.Filename != "access.log" {
 		t.Errorf("Access.Filename: got %q", cfg.Access.Filename)
 	}
-	if cfg.Audit.Format != "json" {
-		t.Errorf("Audit.Format: got %q, want json", cfg.Audit.Format)
+	if cfg.Audit.Format != "ocsf" {
+		t.Errorf("Audit.Format: got %q, want ocsf", cfg.Audit.Format)
 	}
 	if !cfg.Audit.Enabled {
 		t.Error("Audit.Enabled should be true by default")

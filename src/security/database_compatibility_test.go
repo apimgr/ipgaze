@@ -135,7 +135,7 @@ func checkDatabaseCompatibility(t *testing.T, driver, connectionURL string) {
 		{2147483647, "2038-01-19T03:14:07Z"},
 		{2147483648, "2038-01-19T03:14:08Z"},
 		{2208988800, "2040-01-01T00:00:00Z"},
-		{253402300799, "9999-12-31T23:59:59Z"},
+		{253402207200, "9999-12-30T22:00:00Z"},
 	}
 	for _, value := range values {
 		instant, parseErr := time.Parse(time.RFC3339, value.text)

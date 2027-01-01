@@ -72,7 +72,7 @@ func TestPrivacySignalMiddlewareAuditsSignalWithoutHeaderValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile audit log: %v", err)
 	}
-	if !strings.Contains(string(content), `"event":"compliance.gpc_honored"`) || !strings.Contains(string(content), `"signal":"gpc"`) || !strings.Contains(string(content), `"user_agent":"privacy-test-agent"`) {
+	if !strings.Contains(string(content), `"event_code":"compliance.gpc_honored"`) || !strings.Contains(string(content), `"signal":"gpc"`) || !strings.Contains(string(content), `"user_agent":"privacy-test-agent"`) {
 		t.Fatalf("audit log does not identify the GPC signal: %s", content)
 	}
 	if strings.Contains(string(content), `"header"`) || strings.Contains(string(content), `"value":"1"`) {

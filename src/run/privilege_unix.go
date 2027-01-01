@@ -37,37 +37,45 @@ var reservedSystemIDs = map[int]bool{
 // and not reserved, per AI.md PART 23 "UID/GID Selection Logic" (safe range
 // 200-899, searched top-down).
 func findAvailableSystemID() (int, error) {
-	for id := 899; id >= 200; id-- {
-		if reservedSystemIDs[id] {
-			continue
-		}
-		if _, err := user.LookupId(strconv.Itoa(id)); err == nil {
-			continue
-		}
-		if _, err := user.LookupGroupId(strconv.Itoa(id)); err == nil {
-			continue
-		}
-		return id, nil
-	}
-	return 0, fmt.Errorf("no available UID/GID in safe range 200-899")
+	return findAvailableID(899, 200, reservedSystemIDs, user.LookupId, user.LookupGroupId,
+		"no available UID/GID in safe range 200-899")
 }
 
 // findAvailableMacOSSystemID uses the narrower system account range specified
 // for macOS in AI.md PART 23.
 func findAvailableMacOSSystemID() (int, error) {
-	for id := 399; id >= 200; id-- {
-		if reservedSystemIDs[id] {
+	return findAvailableID(399, 200, reservedSystemIDs, user.LookupId, user.LookupGroupId,
+		"no available UID/GID in macOS safe range 200-399")
+}
+
+func findAvailableID(start, minimum int, reserved map[int]bool, lookupUID func(string) (*user.User, error), lookupGID func(string) (*user.Group, error), unavailableMessage string) (int, error) {
+	for id := start; id >= minimum; id-- {
+		if reserved[id] {
 			continue
 		}
-		if _, err := user.LookupId(strconv.Itoa(id)); err == nil {
+		if _, err := lookupUID(strconv.Itoa(id)); err == nil {
 			continue
+		} else if !isUnknownUserID(err) {
+			return 0, fmt.Errorf("check UID %d availability: %w", id, err)
 		}
-		if _, err := user.LookupGroupId(strconv.Itoa(id)); err == nil {
+		if _, err := lookupGID(strconv.Itoa(id)); err == nil {
 			continue
+		} else if !isUnknownGroupID(err) {
+			return 0, fmt.Errorf("check GID %d availability: %w", id, err)
 		}
 		return id, nil
 	}
-	return 0, fmt.Errorf("no available UID/GID in macOS safe range 200-399")
+	return 0, errors.New(unavailableMessage)
+}
+
+func isUnknownUserID(err error) bool {
+	var unknown user.UnknownUserIdError
+	return errors.As(err, &unknown)
+}
+
+func isUnknownGroupID(err error) bool {
+	var unknown user.UnknownGroupIdError
+	return errors.As(err, &unknown)
 }
 
 // ensureSystemUser creates the dedicated {internal_name} system user/group if
@@ -77,12 +85,17 @@ func findAvailableMacOSSystemID() (int, error) {
 // Must be called while still root.
 func ensureSystemUser(username, homeDir string) (uid, gid int, err error) {
 	u, lookErr := user.Lookup(username)
-	if lookErr == nil {
-		uid, err = strconv.Atoi(u.Uid)
+	userExists := lookErr == nil
+	if !userExists && !isUnknownUser(lookErr) {
+		return 0, 0, fmt.Errorf("cannot safely inspect existing account %q: %w", username, lookErr)
+	}
+	var userUID, userGID int
+	if userExists {
+		userUID, err = strconv.Atoi(u.Uid)
 		if err != nil {
 			return 0, 0, fmt.Errorf("existing account %q has an invalid UID", username)
 		}
-		gid, err = strconv.Atoi(u.Gid)
+		userGID, err = strconv.Atoi(u.Gid)
 		if err != nil {
 			return 0, 0, fmt.Errorf("existing account %q has an invalid primary GID", username)
 		}
@@ -90,89 +103,262 @@ func ensureSystemUser(username, homeDir string) (uid, gid int, err error) {
 		if shellErr != nil {
 			return 0, 0, fmt.Errorf("cannot safely inspect existing account %q shell: %w", username, shellErr)
 		}
-		if err := validateExistingServiceAccount(username, uid, gid, shell); err != nil {
+		if err := validateExistingServiceAccount(username, userUID, userGID, shell); err != nil {
 			return 0, 0, err
 		}
-		return uid, gid, nil
-	}
-	var unknownUser user.UnknownUserError
-	if !errors.As(lookErr, &unknownUser) {
-		return 0, 0, fmt.Errorf("cannot safely inspect existing account %q: %w", username, lookErr)
 	}
 
+	g, groupErr := user.LookupGroup(username)
+	groupExists := groupErr == nil
+	if !groupExists && !isUnknownGroup(groupErr) {
+		return 0, 0, fmt.Errorf("cannot safely inspect service group %q: %w", username, groupErr)
+	}
+	var groupGID int
+	if groupExists {
+		groupGID, err = strconv.Atoi(g.Gid)
+		if err != nil {
+			return 0, 0, fmt.Errorf("existing service group %q has an invalid GID", username)
+		}
+	}
 	findID := findAvailableSystemID
 	if runtime.GOOS == "darwin" {
 		findID = findAvailableMacOSSystemID
 	}
-	id, err := findID()
+	uid, gid, userCreated, groupCreated, err := ensureServiceAccountIdentity(
+		username, userExists, userUID, userGID, groupExists, groupGID,
+		func(id int) (bool, error) {
+			_, lookupErr := user.LookupId(strconv.Itoa(id))
+			if lookupErr == nil {
+				return false, nil
+			}
+			if isUnknownUserID(lookupErr) {
+				return true, nil
+			}
+			return false, lookupErr
+		},
+		func(id int) (bool, error) {
+			_, lookupErr := user.LookupGroupId(strconv.Itoa(id))
+			if lookupErr == nil {
+				return false, nil
+			}
+			if isUnknownGroupID(lookupErr) {
+				return true, nil
+			}
+			return false, lookupErr
+		}, findID,
+		func(id int) error { return createServiceGroup(username, id) },
+		func(uid, gid int) error { return createServiceUser(username, uid, gid, homeDir) },
+		func(id int) error { return createNewSystemAccount(username, id, homeDir) },
+	)
 	if err != nil {
 		return 0, 0, err
 	}
-
-	gecos := username + " service account"
-	if runtime.GOOS == "darwin" {
-		if err := createMacOSServiceUser(username, id, homeDir); err != nil {
-			return 0, 0, err
+	if userCreated || groupCreated {
+		markerPath := serviceaccount.MarkerPath("apimgr", username)
+		if err := persistCreatedServiceAccount(markerPath, uid, gid, userCreated, groupCreated); err != nil {
+			markerErr := fmt.Errorf("record ownership of created service account: %w", err)
+			if cleanupErr := deleteCreatedSystemIdentity(username, userCreated, groupCreated); cleanupErr != nil {
+				markerErr = errors.Join(markerErr, fmt.Errorf("remove untracked service account: %w", cleanupErr))
+			}
+			return 0, 0, markerErr
 		}
-	} else if runtime.GOOS == "freebsd" {
-		if err := createFreeBSDServiceUser(username, id, homeDir); err != nil {
-			return 0, 0, err
-		}
-	} else if _, lookErr := exec.LookPath("groupadd"); lookErr == nil {
-		commands := []systemAccountCommand{
-			{args: []string{"groupadd", "--system", "--gid", strconv.Itoa(id), username}, rollback: []string{"groupdel", username}},
-			{args: []string{"useradd", "--system", "--uid", strconv.Itoa(id), "--gid", strconv.Itoa(id),
-				"--home-dir", homeDir, "--no-create-home", "--shell", "/sbin/nologin", "--comment", gecos, username}, rollback: []string{"userdel", username}},
-		}
-		if err := runSystemAccountCommands(commands); err != nil {
-			return 0, 0, err
-		}
-	} else if _, lookErr := exec.LookPath("addgroup"); lookErr == nil {
-		// Alpine/busybox fallback (no shadow-utils installed).
-		commands := []systemAccountCommand{
-			{args: []string{"addgroup", "-S", "-g", strconv.Itoa(id), username}, rollback: []string{"delgroup", username}},
-			{args: append([]string{"adduser"}, busyBoxAddUserArgs(id, username, homeDir)...), rollback: []string{"deluser", username}},
-		}
-		if err := runSystemAccountCommands(commands); err != nil {
-			return 0, 0, err
-		}
-	} else {
-		return 0, 0, fmt.Errorf("no user management tool found (groupadd/useradd or addgroup/adduser)")
 	}
-
-	if err := persistCreatedServiceAccount(serviceaccount.MarkerPath("apimgr", username), id, id); err != nil {
-		markerErr := fmt.Errorf("record ownership of created service account: %w", err)
-		if cleanupErr := deleteCreatedSystemUser(username); cleanupErr != nil {
-			markerErr = errors.Join(markerErr, fmt.Errorf("remove untracked service account: %w", cleanupErr))
-		}
-		return 0, 0, markerErr
-	}
-	return id, id, nil
+	return uid, gid, nil
 }
 
-func deleteCreatedSystemUser(username string) error {
+func isUnknownUser(err error) bool {
+	var unknown user.UnknownUserError
+	return errors.As(err, &unknown)
+}
+
+func isUnknownGroup(err error) bool {
+	var unknown user.UnknownGroupError
+	return errors.As(err, &unknown)
+}
+
+type serviceIDAvailability func(int) (bool, error)
+type serviceIDFinder func() (int, error)
+type serviceIdentityCreator func(int) error
+type serviceUserCreator func(int, int) error
+
+func ensureServiceAccountIdentity(
+	name string,
+	userExists bool,
+	userUID, userGID int,
+	groupExists bool,
+	groupGID int,
+	uidAvailable, gidAvailable serviceIDAvailability,
+	findID serviceIDFinder,
+	createGroup serviceIdentityCreator,
+	createUser serviceUserCreator,
+	createPair serviceIdentityCreator,
+) (uid, gid int, userCreated, groupCreated bool, err error) {
+	if userExists {
+		if groupExists {
+			return userUID, userGID, false, false, nil
+		}
+		if !safeServiceID(userGID) {
+			return 0, 0, false, false, fmt.Errorf("existing service account %q has primary GID %d that cannot be used for its missing group", name, userGID)
+		}
+		available, lookupErr := gidAvailable(userGID)
+		if lookupErr != nil {
+			return 0, 0, false, false, fmt.Errorf("check service group GID %d availability: %w", userGID, lookupErr)
+		}
+		if !available {
+			return 0, 0, false, false, fmt.Errorf("service group %q cannot be created: GID %d is already assigned to another group", name, userGID)
+		}
+		if err := createGroup(userGID); err != nil {
+			return 0, 0, false, false, fmt.Errorf("create missing service group %q at existing account GID %d: %w", name, userGID, err)
+		}
+		return userUID, userGID, false, true, nil
+	}
+
+	if groupExists {
+		if !safeServiceID(groupGID) {
+			return 0, 0, false, false, fmt.Errorf("existing service group %q has GID %d outside the safe 200-899 range or reserved", name, groupGID)
+		}
+		available, lookupErr := uidAvailable(groupGID)
+		if lookupErr != nil {
+			return 0, 0, false, false, fmt.Errorf("check service account UID %d availability: %w", groupGID, lookupErr)
+		}
+		if !available {
+			return 0, 0, false, false, fmt.Errorf("service account %q cannot use existing group GID %d: that UID is already assigned", name, groupGID)
+		}
+		if err := createUser(groupGID, groupGID); err != nil {
+			return 0, 0, false, false, fmt.Errorf("create service account %q in existing group GID %d: %w", name, groupGID, err)
+		}
+		return groupGID, groupGID, true, false, nil
+	}
+
+	id, err := findID()
+	if err != nil {
+		return 0, 0, false, false, err
+	}
+	if !safeServiceID(id) {
+		return 0, 0, false, false, fmt.Errorf("selected service account ID %d is outside the safe 200-899 range or reserved", id)
+	}
+	if err := createPair(id); err != nil {
+		return 0, 0, false, false, err
+	}
+	return id, id, true, true, nil
+}
+
+func safeServiceID(id int) bool {
+	return id >= 200 && id <= 899 && !reservedSystemIDs[id]
+}
+
+func createServiceGroup(name string, gid int) error {
+	id := strconv.Itoa(gid)
+	switch runtime.GOOS {
+	case "darwin":
+		return runSystemAccountCommands([]systemAccountCommand{
+			{args: []string{"dscl", ".", "-create", "/Groups/" + name}, rollback: []string{"dscl", ".", "-delete", "/Groups/" + name}},
+			{args: []string{"dscl", ".", "-create", "/Groups/" + name, "PrimaryGroupID", id}},
+			{args: []string{"dscl", ".", "-create", "/Groups/" + name, "Password", "*"}},
+		})
+	case "freebsd":
+		return runSystemAccountCommands([]systemAccountCommand{{args: []string{"pw", "groupadd", "-n", name, "-g", id}}})
+	default:
+		if _, err := exec.LookPath("groupadd"); err == nil {
+			return runSystemAccountCommands([]systemAccountCommand{{args: []string{"groupadd", "--system", "--gid", id, name}}})
+		}
+		if _, err := exec.LookPath("addgroup"); err == nil {
+			return runSystemAccountCommands([]systemAccountCommand{{args: []string{"addgroup", "-S", "-g", id, name}}})
+		}
+		return fmt.Errorf("no group management tool found (groupadd or addgroup)")
+	}
+}
+
+func createServiceUser(name string, uid, gid int, homeDir string) error {
+	uidText, gidText := strconv.Itoa(uid), strconv.Itoa(gid)
+	gecos := name + " service account"
+	switch runtime.GOOS {
+	case "darwin":
+		commands := [][]string{
+			{"dscl", ".", "-create", "/Users/" + name},
+			{"dscl", ".", "-create", "/Users/" + name, "UniqueID", uidText},
+			{"dscl", ".", "-create", "/Users/" + name, "PrimaryGroupID", gidText},
+			{"dscl", ".", "-create", "/Users/" + name, "UserShell", "/usr/bin/false"},
+			{"dscl", ".", "-create", "/Users/" + name, "RealName", gecos},
+			{"dscl", ".", "-create", "/Users/" + name, "NFSHomeDirectory", homeDir},
+			{"dscl", ".", "-create", "/Users/" + name, "Password", "*"},
+			{"dscl", ".", "-create", "/Users/" + name, "IsHidden", "1"},
+		}
+		accountCommands := make([]systemAccountCommand, 0, len(commands))
+		for index, args := range commands {
+			command := systemAccountCommand{args: args}
+			if index == 0 {
+				command.rollback = []string{"dscl", ".", "-delete", "/Users/" + name}
+			}
+			accountCommands = append(accountCommands, command)
+		}
+		return runSystemAccountCommands(accountCommands)
+	case "freebsd":
+		return runSystemAccountCommands([]systemAccountCommand{{args: []string{"pw", "useradd", "-n", name, "-u", uidText, "-g", gidText, "-d", homeDir, "-s", "/usr/sbin/nologin", "-c", gecos}, rollback: []string{"pw", "userdel", "-n", name}}})
+	default:
+		if _, err := exec.LookPath("useradd"); err == nil {
+			return runSystemAccountCommands([]systemAccountCommand{{args: []string{"useradd", "--system", "--uid", uidText, "--gid", gidText, "--home-dir", homeDir, "--no-create-home", "--shell", "/sbin/nologin", "--comment", gecos, name}, rollback: []string{"userdel", name}}})
+		}
+		if _, err := exec.LookPath("adduser"); err == nil {
+			return runSystemAccountCommands([]systemAccountCommand{{args: append([]string{"adduser"}, busyBoxAddUserArgs(uid, name, homeDir)...), rollback: []string{"deluser", name}}})
+		}
+		return fmt.Errorf("no user management tool found (useradd or adduser)")
+	}
+}
+
+func createNewSystemAccount(name string, id int, homeDir string) error {
+	if runtime.GOOS == "darwin" {
+		return createMacOSServiceUser(name, id, homeDir)
+	}
+	if runtime.GOOS == "freebsd" {
+		return createFreeBSDServiceUser(name, id, homeDir)
+	}
+	if _, err := exec.LookPath("groupadd"); err == nil {
+		return runSystemAccountCommands([]systemAccountCommand{
+			{args: []string{"groupadd", "--system", "--gid", strconv.Itoa(id), name}, rollback: []string{"groupdel", name}},
+			{args: []string{"useradd", "--system", "--uid", strconv.Itoa(id), "--gid", strconv.Itoa(id), "--home-dir", homeDir, "--no-create-home", "--shell", "/sbin/nologin", "--comment", name + " service account", name}, rollback: []string{"userdel", name}},
+		})
+	}
+	if _, err := exec.LookPath("addgroup"); err == nil {
+		return runSystemAccountCommands([]systemAccountCommand{
+			{args: []string{"addgroup", "-S", "-g", strconv.Itoa(id), name}, rollback: []string{"delgroup", name}},
+			{args: append([]string{"adduser"}, busyBoxAddUserArgs(id, name, homeDir)...), rollback: []string{"deluser", name}},
+		})
+	}
+	return fmt.Errorf("no user management tool found (groupadd/useradd or addgroup/adduser)")
+}
+
+func deleteCreatedSystemIdentity(username string, userCreated, groupCreated bool) error {
 	var commands []systemAccountCommand
 	switch runtime.GOOS {
 	case "darwin":
-		commands = []systemAccountCommand{
-			{args: []string{"dscl", ".", "-delete", "/Users/" + username}},
-			{args: []string{"dscl", ".", "-delete", "/Groups/" + username}},
+		if userCreated {
+			commands = append(commands, systemAccountCommand{args: []string{"dscl", ".", "-delete", "/Users/" + username}})
+		}
+		if groupCreated {
+			commands = append(commands, systemAccountCommand{args: []string{"dscl", ".", "-delete", "/Groups/" + username}})
 		}
 	case "freebsd":
-		commands = []systemAccountCommand{
-			{args: []string{"pw", "userdel", "-n", username}},
-			{args: []string{"pw", "groupdel", "-n", username}},
+		if userCreated {
+			commands = append(commands, systemAccountCommand{args: []string{"pw", "userdel", "-n", username}})
+		}
+		if groupCreated {
+			commands = append(commands, systemAccountCommand{args: []string{"pw", "groupdel", "-n", username}})
 		}
 	default:
 		if _, err := exec.LookPath("userdel"); err == nil {
-			commands = []systemAccountCommand{
-				{args: []string{"userdel", username}},
-				{args: []string{"groupdel", username}},
+			if userCreated {
+				commands = append(commands, systemAccountCommand{args: []string{"userdel", username}})
+			}
+			if groupCreated {
+				commands = append(commands, systemAccountCommand{args: []string{"groupdel", username}})
 			}
 		} else {
-			commands = []systemAccountCommand{
-				{args: []string{"deluser", username}},
-				{args: []string{"delgroup", username}},
+			if userCreated {
+				commands = append(commands, systemAccountCommand{args: []string{"deluser", username}})
+			}
+			if groupCreated {
+				commands = append(commands, systemAccountCommand{args: []string{"delgroup", username}})
 			}
 		}
 	}
@@ -184,8 +370,10 @@ func busyBoxAddUserArgs(id int, username, homeDir string) []string {
 		"-h", homeDir, "-s", "/sbin/nologin", "-g", username + " service account", username}
 }
 
-func persistCreatedServiceAccount(markerPath string, uid, gid int) error {
-	return serviceaccount.WriteMarker(markerPath, serviceaccount.Marker{UID: uid, GID: gid})
+func persistCreatedServiceAccount(markerPath string, uid, gid int, userCreated, groupCreated bool) error {
+	return serviceaccount.WriteMarker(markerPath, serviceaccount.Marker{
+		UID: uid, GID: gid, UserCreated: userCreated, GroupCreated: groupCreated,
+	})
 }
 
 func validateExistingServiceAccount(username string, uid, gid int, shell string) error {
@@ -239,16 +427,6 @@ func lookupAccountShell(username string) (string, error) {
 	default:
 		return "", fmt.Errorf("account shell inspection is unsupported on %s", runtime.GOOS)
 	}
-}
-
-// hasLegacyMacOSServiceUser reports whether the pre-canonical underscore account
-// remains on macOS. Startup keeps it untouched and uses the canonical account.
-func hasLegacyMacOSServiceUser(username string) bool {
-	if runtime.GOOS != "darwin" {
-		return false
-	}
-	_, err := user.Lookup("_" + username)
-	return err == nil
 }
 
 type systemAccountCommand struct {

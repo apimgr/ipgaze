@@ -58,6 +58,48 @@ func TestRemoveOwnedSystemAccountUsesMacOSProvider(t *testing.T) {
 	}
 }
 
+func TestRemoveOwnedSystemAccountRemovesOnlyCreatedGroup(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "account.marker")
+	if err := serviceaccount.WriteMarker(marker, serviceaccount.Marker{UID: 220, GID: 221, GroupCreated: true}); err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	err := removeOwnedSystemAccount(marker, "ipgaze", "linux", func(string) (accountIdentity, accountIdentity, error) {
+		return accountIdentity{uid: 220, gid: 221, ok: true}, accountIdentity{gid: 221, ok: true}, nil
+	}, func(command string, args ...string) error {
+		calls = append(calls, append([]string{command}, args...))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"groupdel", "ipgaze"}}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("commands = %#v, want %#v", calls, want)
+	}
+}
+
+func TestRemoveOwnedSystemAccountRemovesOnlyCreatedUser(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "account.marker")
+	if err := serviceaccount.WriteMarker(marker, serviceaccount.Marker{UID: 220, GID: 221, UserCreated: true}); err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	err := removeOwnedSystemAccount(marker, "ipgaze", "linux", func(string) (accountIdentity, accountIdentity, error) {
+		return accountIdentity{uid: 220, gid: 221, ok: true}, accountIdentity{gid: 221, ok: true}, nil
+	}, func(command string, args ...string) error {
+		calls = append(calls, append([]string{command}, args...))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"userdel", "ipgaze"}}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("commands = %#v, want %#v", calls, want)
+	}
+}
+
 func TestRemoveSystemAccountFailsClosedWithoutOwnership(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "missing.marker")
 	called := false

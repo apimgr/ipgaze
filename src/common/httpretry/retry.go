@@ -32,6 +32,16 @@ func (e *HTTPStatusError) Error() string {
 // Do performs one request plus up to retries attempts using the shared
 // idempotency, status, Retry-After, deadline, and backoff policy.
 func Do(ctx context.Context, client *http.Client, request *http.Request, retries int, delay time.Duration, idempotent bool) (*http.Response, error) {
+	return do(ctx, client, request, retries, delay, idempotent, 0)
+}
+
+// DoWithRetryAfterCap performs Do with a maximum wait for a valid Retry-After
+// value. A non-positive cap preserves the shared uncapped behavior.
+func DoWithRetryAfterCap(ctx context.Context, client *http.Client, request *http.Request, retries int, delay time.Duration, idempotent bool, maximumRetryAfter time.Duration) (*http.Response, error) {
+	return do(ctx, client, request, retries, delay, idempotent, maximumRetryAfter)
+}
+
+func do(ctx context.Context, client *http.Client, request *http.Request, retries int, delay time.Duration, idempotent bool, maximumRetryAfter time.Duration) (*http.Response, error) {
 	if client == nil {
 		return nil, errors.New("http retry: nil client")
 	}
@@ -94,6 +104,9 @@ func Do(ctx context.Context, client *http.Client, request *http.Request, retries
 		wait := retryDelay(delay, attempt)
 		if hasValidRetryAfter(response.Header.Get("Retry-After")) {
 			wait = retryAfter
+			if maximumRetryAfter > 0 && wait > maximumRetryAfter {
+				wait = maximumRetryAfter
+			}
 		}
 		canRetry, waitErr := waitForRetry(ctx, wait)
 		if waitErr != nil {
@@ -166,7 +179,7 @@ func retryAfterForStatus(status int, value string, now time.Time) (time.Duration
 		}
 		return 0, true
 	}
-	return 0, false
+	return 0, true
 }
 
 func hasValidRetryAfter(value string) bool {

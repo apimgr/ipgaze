@@ -85,7 +85,7 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 			return nil, fmt.Errorf("db: invalid libsql config: %w", verr)
 		}
 		if cfg.SSLCA != "" || cfg.SSLCert != "" || cfg.SSLKey != "" {
-			return nil, fmt.Errorf("db.ssl_ca/ssl_cert/ssl_key are unsupported by the active libsql driver")
+			return nil, fmt.Errorf("db.tls.ca/db.tls.cert/db.tls.key are unsupported by the active libsql driver")
 		}
 		dsn = cfg.URL
 		if err := validateLibSQLURL(dsn); err != nil {
@@ -141,7 +141,7 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 		return nil, errors.Join(fmt.Errorf("db: ping %s: %w", driver, err), store.Close())
 	}
 
-	schemaCtx, schemaCancel := context.WithTimeout(context.Background(), migrationTimeout)
+	schemaCtx, schemaCancel := context.WithTimeout(context.Background(), databaseOperationTimeout)
 	defer schemaCancel()
 	if err := EnsureSchemaContext(schemaCtx, store); err != nil {
 		return nil, errors.Join(fmt.Errorf("db: apply schema: %w", err), store.Close())
@@ -168,7 +168,7 @@ func startFreshMirrorFallback(store *Store, cause error) (bool, error) {
 	if store == nil || store.replica == nil || !store.replica.hasFreshSnapshot() {
 		return false, nil
 	}
-	integrityCtx, cancel := context.WithTimeout(context.Background(), migrationTimeout)
+	integrityCtx, cancel := context.WithTimeout(context.Background(), databaseOperationTimeout)
 	err := verifyDatabaseIntegrity(integrityCtx, store.replica.cache.readDB)
 	cancel()
 	if err != nil {
@@ -206,6 +206,9 @@ func sqliteDataSourceName(raw, dbDir string) (string, error) {
 		if err != nil || parsed.Scheme != "file" || (parsed.Host != "" && parsed.Host != "localhost") {
 			return "", fmt.Errorf("db.url is invalid; use the URL form")
 		}
+		if parsed.RawQuery != "" || parsed.ForceQuery {
+			return "", fmt.Errorf("db.url must not include query parameters; database pragmas are managed by the application")
+		}
 		path = parsed.Path
 		if path == "" {
 			path = parsed.Opaque
@@ -220,11 +223,6 @@ func sqliteDataSourceName(raw, dbDir string) (string, error) {
 		return "", fmt.Errorf("db.url is invalid; use the URL form")
 	} else if !filepath.IsAbs(path) {
 		path = filepath.Join(dbDir, path)
-	}
-	if strings.HasPrefix(strings.ToLower(raw), "file:") {
-		if parsed, err := url.Parse(raw); err == nil && parsed.RawQuery != "" {
-			path = "file:" + filepath.ToSlash(path) + "?" + parsed.RawQuery
-		}
 	}
 	return resolveSQLiteFileDSN(path)
 }

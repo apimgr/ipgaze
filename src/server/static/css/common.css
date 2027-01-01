@@ -137,6 +137,7 @@
     --size-md: 2.75rem;
     --size-lg: 3.25rem;
     --size-xl: 3.75rem;
+    --size-dock-reserve: 12rem;
     --size-container-width: 90%;
     --size-modal-width: 90%;
     --size-toggle-track: 2.5rem;
@@ -231,6 +232,11 @@
       --color-border: var(--color-text);
       --color-border-strong: var(--color-text);
     }
+  }
+
+  /* md */
+  @media (min-width: 768px) {
+    :root { --size-dock-reserve: 6rem; }
   }
 }
 

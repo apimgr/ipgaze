@@ -13,22 +13,7 @@ import (
 
 // isElevated returns true if the process is running as Administrator (Windows).
 func isElevated() bool {
-	var sid *windows.SID
-	err := windows.AllocateAndInitializeSid(
-		&windows.SECURITY_NT_AUTHORITY,
-		2,
-		windows.SECURITY_BUILTIN_DOMAIN_RID,
-		windows.DOMAIN_ALIAS_RID_ADMINS,
-		0, 0, 0, 0, 0, 0,
-		&sid)
-	if err != nil {
-		return false
-	}
-	defer windows.FreeSid(sid)
-
-	token := windows.Token(0)
-	member, err := token.IsMember(sid)
-	return err == nil && member
+	return windows.Token(0).IsElevated()
 }
 
 // canEscalate checks if the current user can escalate via UAC (Windows).
@@ -117,10 +102,4 @@ func chownRecursive(_ string, _, _ int) error {
 // chownDirectory is a no-op on Windows because NTFS ACLs govern access.
 func chownDirectory(_ string, _, _ int) error {
 	return nil
-}
-
-// hasLegacyMacOSServiceUser is always false on Windows; this migration notice
-// applies only to the historical macOS service account name.
-func hasLegacyMacOSServiceUser(_ string) bool {
-	return false
 }

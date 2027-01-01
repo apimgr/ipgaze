@@ -69,6 +69,44 @@ func TestDoDeadlineReturnsFinalResponse(t *testing.T) {
 	}
 }
 
+func TestDoWithRetryAfterCapBoundsValidHeader(t *testing.T) {
+	var calls atomic.Int32
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": []string{"1"}}, Body: io.NopCloser(strings.NewReader("busy")), Request: request}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok")), Request: request}, nil
+	})}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	response, err := DoWithRetryAfterCap(ctx, client, mustRequest(t, http.MethodGet), 1, 0, true, 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("DoWithRetryAfterCap() error = %v", err)
+	}
+	_ = response.Body.Close()
+	if calls.Load() != 2 {
+		t.Fatalf("DoWithRetryAfterCap() calls = %d, want 2", calls.Load())
+	}
+}
+
+func TestDoWithRetryAfterCapUsesBaseDelayForMalformedHeader(t *testing.T) {
+	var calls atomic.Int32
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": []string{"tomorrow-ish"}}, Body: io.NopCloser(strings.NewReader("busy")), Request: request}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok")), Request: request}, nil
+	})}
+	response, err := DoWithRetryAfterCap(context.Background(), client, mustRequest(t, http.MethodGet), 1, 0, true, 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("DoWithRetryAfterCap() error = %v", err)
+	}
+	_ = response.Body.Close()
+	if calls.Load() != 2 {
+		t.Fatalf("malformed Retry-After prevented retry: got %d calls, want 2", calls.Load())
+	}
+}
+
 func TestDoRetriesNetworkErrorForIdempotentRequest(t *testing.T) {
 	var calls atomic.Int32
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {

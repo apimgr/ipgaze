@@ -202,7 +202,7 @@
   <h2 id="{{.VariantID}}-other">{{t .Lang "debug.components.other_heading"}}</h2>
   <div class="site-header"><span>{{t .Lang "debug.components.header"}}</span></div>
   <div class="site-footer"><span>{{t .Lang "debug.components.footer"}}</span></div>
-  <dl class="info-list"><dt class="info-label">{{t .Lang "debug.components.label"}}</dt><dd class="info-value">{{t .Lang "debug.components.value"}}</dd></dl>
+  <dl class="info-list"><dt>{{t .Lang "debug.components.label"}}</dt><dd>{{t .Lang "debug.components.value"}}</dd></dl>
   <div class="empty-state"><h3 class="empty-state-title">{{t .Lang "debug.components.no_results"}}</h3><p>{{t .Lang "debug.components.no_results_description"}}</p></div>
   <aside class="site-banner site-banner-info" role="status">{{t .Lang "debug.components.informational_banner"}}</aside>
   <span class="icon icon-sm" aria-hidden="true">●</span>
@@ -211,8 +211,8 @@
 </section>
 <button class="btn btn-secondary" type="button" data-confirm-dialog="{{.VariantID}}-dialog">{{t .Lang "debug.components.open_dialog"}}</button>
 <dialog class="modal" id="{{.VariantID}}-dialog" aria-labelledby="{{.VariantID}}-dialog-title">
-  <div class="dialog-header"><h2 id="{{.VariantID}}-dialog-title">{{t .Lang "debug.components.open_dialog"}}</h2></div>
-  <div class="dialog-body"><p>{{t .Lang "debug.components.dialog_description"}}</p></div>
-  <div class="dialog-actions"><form method="dialog"><button class="btn btn-secondary" type="submit">{{t .Lang "common.close"}}</button></form></div>
+  <div class="modal-header"><h2 id="{{.VariantID}}-dialog-title">{{t .Lang "debug.components.open_dialog"}}</h2></div>
+  <div class="modal-body"><p>{{t .Lang "debug.components.dialog_description"}}</p></div>
+  <div class="modal-actions"><form method="dialog"><button class="btn btn-secondary" type="submit">{{t .Lang "common.close"}}</button></form></div>
 </dialog>
 {{end}}
