@@ -268,7 +268,16 @@ func TestRemoteSyslogUnixSockets(t *testing.T) {
 	}
 	for _, transport := range []string{"udp", "tcp"} {
 		t.Run(transport, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "syslog.sock")
+			socketDir, err := os.MkdirTemp(os.TempDir(), "s-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.RemoveAll(socketDir); err != nil {
+					t.Errorf("remove Unix socket test directory: %v", err)
+				}
+			})
+			path := filepath.Join(socketDir, "s.sock")
 			address, host, err := syslogAddress(path, transport)
 			if err != nil || address != path || host != "" {
 				t.Fatalf("syslogAddress(%q, %q) = %q %q %v", path, transport, address, host, err)

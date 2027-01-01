@@ -337,6 +337,7 @@ This software includes the following third-party libraries:
 | github.com/clipperhouse/uax29/v2 | v2.7.0 | MIT | Copyright (c) 2020 Matt Sherman |
 | github.com/cloudflare/circl | v1.6.3 | BSD-3-Clause | Copyright (c) 2019 Cloudflare. All rights reserved.; Copyright (c) 2009 The Go Authors. All rights reserved.; Copyright (c) 2018, Brendan McMillion. All rights reserved. |
 | github.com/coder/websocket | v1.8.12 | ISC | Copyright (c) 2023 Anmol Sethi <hi@nhooyr.io> |
+| github.com/coregx/signals | v0.1.1 | MIT | Copyright (c) 2025 Andy Goryachev |
 | github.com/cretz/bine | v0.2.0 | MIT | 2018 cretz |
 | github.com/dnsimple/dnsimple-go/v10 | v10.0.0 | MIT | Copyright (c) 2014-2026 DNSimple Corporation |
 | github.com/docker/cli | v29.7.2+incompatible | Apache-2.0 | Copyright 2013-2017 Docker, Inc.; Copyright 2012-2017 Docker, Inc.; Copyright (c) 2016, Daniel Martí. All rights reserved. |
@@ -371,6 +372,8 @@ This software includes the following third-party libraries:
 | github.com/gofrs/uuid/v5 | v5.5.1 | MIT | Copyright (C) 2013-2018 by Maxim Bublis <b@codemonkey.ru> |
 | github.com/gogpu/gg | v0.52.6 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/gogpu/gogpu | v0.54.1 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
+| github.com/gogpu/gpucontext | v0.31.3 | MIT | Copyright (c) 2026 Andrey Kolkov and GoGPU Contributors |
+| github.com/gogpu/gputypes | v0.8.2 | MIT | Copyright (c) 2026 Andrey Kolkov and GoGPU Contributors |
 | github.com/gogpu/ui | v0.1.55 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/rajveermalviya/go-wayland/wayland | v0.0.0-20230130181619-0ad78d1310b2 | BSD-2-Clause | Copyright 2021 go-wayland authors |
 | github.com/golang-jwt/jwt/v4 | v4.5.2 | MIT | Copyright (c) 2012 Dave Grijalva; Copyright (c) 2021 golang-jwt maintainers |
